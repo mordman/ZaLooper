@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  python-engine:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: platform/engine-py
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Установка зависимостей
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Линтер (ruff)
+        run: ruff check llmpipes tests
+      - name: Тесты (pytest)
+        run: python -m pytest tests -q
+      - name: Валидация примеров конвейеров
+        run: |
+          python -m llmpipes.validate ../examples/doc-review.json
+          python -m llmpipes.validate ../examples/code-review.json
+      - name: Проверка JSON-схемы
+        run: python tests/check_schema.py

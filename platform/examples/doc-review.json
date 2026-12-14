@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.1",
+  "id": "urn:pipeline:doc-review:1",
+  "name": "Проверка документа с петлёй качества",
+  "description": "Черновик → критика → доработка: условное ребро вердикта и петля с лимитом итераций (план, листинг 1)",
+  "budget_tokens": 20000,
+  "input_schema": {
+    "type": "object",
+    "properties": { "document": { "type": "string" } },
+    "required": ["document"]
+  },
+  "models": {
+    "author-strong": { "model": "gpt-4o", "temperature": 0.7, "max_tokens": 4000 },
+    "reviewer-fast": { "model": "gpt-4o-mini", "temperature": 0, "max_tokens": 1500 }
+  },
+  "nodes": [
+    { "id": "draft", "type": "llm", "model": "author-strong",
+      "prompt": "Черновик ответа по документу: {{input.document}}" },
+    { "id": "critique", "type": "llm", "model": "reviewer-fast",
+      "output": { "format": "json" },
+      "prompt": "Критика черновика, верни {\"verdict\": \"approved\" | \"needs_fix\", \"notes\": ...}" },
+    { "id": "fix", "type": "llm", "model": "author-strong",
+      "prompt": "Устрани замечания: {{nodes.critique.notes}}" }
+  ],
+  "edges": [
+    { "from": "START", "to": "draft" },
+    { "from": "draft", "to": "critique" },
+    { "from": "critique", "to": "fix", "when": "{{nodes.critique.verdict}} == 'needs_fix'" },
+    { "from": "critique", "to": "END", "when": "{{nodes.critique.verdict}} == 'approved'" },
+    { "from": "fix", "to": "draft", "loop": { "max_iterations": 3, "counter": "iterations" } }
+  ]
+}

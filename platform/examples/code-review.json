@@ -1,0 +1,60 @@
+{
+  "schema_version": "1.1",
+  "id": "urn:pipeline:code-review:1",
+  "name": "Разработка: код, тесты и ревью через харнес с памятью и журналом",
+  "description": "Сценарий разработки из плана (§2.2): агент пишет код, второй агент делает ревью, правки коммитятся в ZaLooper; конвейер помнит решения предыдущих прогонов",
+  "budget_tokens": 60000,
+  "input_schema": {
+    "type": "object",
+    "properties": { "task": { "type": "string" }, "repo": { "type": "string" } },
+    "required": ["task", "repo"]
+  },
+  "models": {
+    "coder-strong": { "model": "gpt-4o", "temperature": 0.2, "max_tokens": 8000, "timeout": 600 },
+    "reviewer-fast": { "model": "gpt-4o-mini", "temperature": 0, "max_tokens": 1500 }
+  },
+  "mcp_servers": {
+    "filesystem": {
+      "transport": "stdio",
+      "command": "mcp-server-fs",
+      "args": ["--root", "workspace/"]
+    },
+    "git": {
+      "transport": "http",
+      "url": "http://mcp-git:8080/mcp",
+      "tools": ["git_diff", "git_commit"]
+    }
+  },
+  "memory": {
+    "scope": "project",
+    "load": ["summary", "decisions", "review_notes"],
+    "save": { "on": "run_end", "fields": ["summary", "decisions"] },
+    "retain_days": 180
+  },
+  "change_journal": {
+    "target": "git@github.com:mordman/ZaLooper.git",
+    "branch": "runs/{{run.id}}",
+    "commit": ["dsl", "artifacts", "code_changes"],
+    "pull_request": true
+  },
+  "nodes": [
+    { "id": "implement", "type": "agent", "session": "new", "model": "coder-strong",
+      "task": "Реализуй задачу в {{input.repo}}: {{input.task}}. Соглашения проекта: {{memory.project.summary}}. Дай отчёт и список изменённых файлов.",
+      "tools": ["filesystem"] },
+    { "id": "collect_diff", "type": "tool", "connector": "mcp", "server": "git",
+      "tool": "git_diff", "payload": "{{nodes.implement.changed_files}}", "timeout": 60 },
+    { "id": "review", "type": "agent", "session": "new", "model": "reviewer-fast",
+      "task": "Отревью дифф {{nodes.collect_diff.diff}} с учётом замечаний прошлых ревью: {{memory.project.review_notes}}. Вердикт: approve или request_changes с замечаниями.",
+      "tools": ["filesystem"] },
+    { "id": "commit", "type": "tool", "connector": "mcp", "server": "git",
+      "tool": "git_commit", "payload": "message: {{nodes.review.summary}}", "timeout": 60 }
+  ],
+  "edges": [
+    { "from": "START", "to": "implement" },
+    { "from": "implement", "to": "collect_diff" },
+    { "from": "collect_diff", "to": "review" },
+    { "from": "review", "to": "commit", "when": "{{nodes.review.verdict}} == 'approve'" },
+    { "from": "review", "to": "implement", "loop": { "max_iterations": 2, "counter": "fix_rounds" } },
+    { "from": "commit", "to": "END" }
+  ]
+}

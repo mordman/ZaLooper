@@ -1,0 +1,251 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:llmpipes:pipeline:schema:1.1",
+  "title": "LLM Pipelines DSL v1.1",
+  "description": "Конвейер обработки текста: ориентированный граф узлов и рёбер, реестр моделей и декларативные блоки интеграций (MCP, память, журнал изменений). План платформы: docs/LLM_Pipeline_Plan_v1.1.md, разделы 5.1–5.5.",
+  "type": "object",
+  "required": ["schema_version", "id", "name", "nodes", "edges"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "1.1" },
+    "id": { "type": "string", "pattern": "^urn:pipeline:[a-z0-9-]+:[0-9]+$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "description": { "type": "string" },
+    "budget_tokens": { "type": "integer", "minimum": 1 },
+    "input_schema": {
+      "type": "object",
+      "description": "JSON Schema входа прогона; поля доступны подстановкам через {{input.*}}",
+      "required": ["type"],
+      "properties": {
+        "type": { "type": "string" }
+      }
+    },
+    "models": {
+      "type": "object",
+      "description": "Псевдонимы → параметры провайдера; псевдонимы mock-* указывают на EchoMock",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/$defs/modelAlias" }
+    },
+    "mcp_servers": {
+      "type": "object",
+      "description": "Белый список MCP-серверов (раздел 5.5); узлы tool ссылаются на инструменты по паре «сервер — инструмент»",
+      "additionalProperties": { "$ref": "#/$defs/mcpServer" }
+    },
+    "memory": { "$ref": "#/$defs/memoryPolicy" },
+    "change_journal": { "$ref": "#/$defs/changeJournal" },
+    "nodes": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/node" }
+    },
+    "edges": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/edge" }
+    }
+  },
+  "$defs": {
+    "template": {
+      "type": "string",
+      "description": "Шаблон с подстановками {{input.*}}, {{nodes.<id>.*}}, {{state.*}}, {{memory.*}}; проверяется валидатором"
+    },
+    "modelAlias": {
+      "type": "object",
+      "required": ["model"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string", "minLength": 1 },
+        "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+        "max_tokens": { "type": "integer", "minimum": 1 },
+        "timeout": { "type": "integer", "minimum": 1 },
+        "provider": { "enum": ["openai", "mock"] }
+      }
+    },
+    "mcpServer": {
+      "type": "object",
+      "oneOf": [
+        { "required": ["transport", "command"], "properties": { "transport": { "const": "stdio" } } },
+        { "required": ["transport", "url"], "properties": { "transport": { "const": "http" } } }
+      ],
+      "properties": {
+        "transport": { "enum": ["stdio", "http"] },
+        "command": { "type": "string", "description": "Для stdio: исполняемый файл сервера" },
+        "args": { "type": "array", "items": { "type": "string" } },
+        "url": { "type": "string", "description": "Для http: endpoint MCP-сервера" },
+        "tools": { "type": "array", "items": { "type": "string" }, "description": "Только эти инструменты" }
+      },
+      "additionalProperties": false
+    },
+    "memoryPolicy": {
+      "type": "object",
+      "description": "Память между прогонами (раздел 8.4): заметки подставляются в промпты слотами {{memory.*}}",
+      "required": ["scope"],
+      "additionalProperties": false,
+      "properties": {
+        "scope": { "enum": ["run", "pipeline", "project", "user"] },
+        "load": { "type": "array", "items": { "type": "string" }, "description": "Какие заметки подставлять в слоты" },
+        "save": {
+          "type": "object",
+          "required": ["on", "fields"],
+          "additionalProperties": false,
+          "properties": {
+            "on": { "enum": ["run_end", "run_start", "step_end"] },
+            "fields": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+          }
+        },
+        "retain_days": { "type": "integer", "minimum": 1, "maximum": 3650 }
+      }
+    },
+    "changeJournal": {
+      "type": "object",
+      "description": "Журнал изменений: фиксация DSL, артефактов и правок кода в Git-репозитории ZaLooper",
+      "required": ["target", "branch", "commit"],
+      "additionalProperties": false,
+      "properties": {
+        "target": { "type": "string", "minLength": 1 },
+        "branch": { "type": "string", "description": "Шаблон ветки, например runs/{{run.id}}" },
+        "commit": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "enum": ["dsl", "artifacts", "code_changes"] }
+        },
+        "pull_request": { "type": "boolean" }
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["id", "type"],
+      "oneOf": [
+        { "$ref": "#/$defs/llmNode" },
+        { "$ref": "#/$defs/mapNode" },
+        { "$ref": "#/$defs/reduceNode" },
+        { "$ref": "#/$defs/routerNode" },
+        { "$ref": "#/$defs/toolNode" },
+        { "$ref": "#/$defs/humanNode" },
+        { "$ref": "#/$defs/agentNode" }
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "type": { "enum": ["llm", "map", "reduce", "router", "tool", "human", "agent"] }
+      }
+    },
+    "llmNode": {
+      "type": "object",
+      "required": ["type", "model", "prompt"],
+      "properties": {
+        "id": true, "type": { "const": "llm" },
+        "model": { "type": "string", "description": "Псевдоним из блока models или mock-*" },
+        "prompt": { "$ref": "#/$defs/template" },
+        "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+        "output": {
+          "type": "object",
+          "required": ["format"],
+          "properties": { "format": { "enum": ["text", "json"] } }
+        }
+    },
+      "additionalProperties": false
+    },
+    "mapNode": {
+      "type": "object",
+      "required": ["type", "items", "node"],
+      "properties": {
+        "id": true, "type": { "const": "map" },
+        "items": { "$ref": "#/$defs/template", "description": "Список для обработки (шаблон или литерал)" },
+        "node": { "type": "object", "description": "Шаблон подконвейера на элемент" },
+        "max_parallel": { "type": "integer", "minimum": 1, "maximum": 256 }
+      },
+      "additionalProperties": false
+    },
+    "reduceNode": {
+      "type": "object",
+      "required": ["type", "strategy"],
+      "properties": {
+        "id": true, "type": { "const": "reduce" },
+        "strategy": { "enum": ["concat", "merge_json", "custom"] },
+        "payload": { "$ref": "#/$defs/template" }
+      },
+      "additionalProperties": false
+    },
+    "routerNode": {
+      "type": "object",
+      "required": ["type", "expr", "cases"],
+      "properties": {
+        "id": true, "type": { "const": "router" },
+        "expr": { "$ref": "#/$defs/template", "description": "Выражение для вычисления маршрута" },
+        "cases": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["when", "to"],
+            "properties": {
+              "when": { "type": "string", "minLength": 1 },
+              "to": { "type": "string", "pattern": "^(END|[a-z][a-z0-9_]*)$" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "toolNode": {
+      "type": "object",
+      "required": ["type", "connector", "tool"],
+      "properties": {
+        "id": true, "type": { "const": "tool" },
+        "connector": { "enum": ["builtin", "mcp"] },
+        "server": { "type": "string", "description": "Для connector=mcp: ключ из mcp_servers" },
+        "tool": { "type": "string", "description": "builtin: имя функции; mcp: имя инструмента сервера" },
+        "payload": { "$ref": "#/$defs/template" },
+        "timeout": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "humanNode": {
+      "type": "object",
+      "required": ["type", "prompt"],
+      "properties": {
+        "id": true, "type": { "const": "human" },
+        "prompt": { "$ref": "#/$defs/template" },
+        "approvers": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "expires": { "type": "string", "description": "Срок ожидания подтверждения" }
+      },
+      "additionalProperties": false
+    },
+    "agentNode": {
+      "type": "object",
+      "required": ["type", "task", "session", "model"],
+      "properties": {
+        "id": true, "type": { "const": "agent" },
+        "task": { "$ref": "#/$defs/template", "description": "Задание харнесу OpenCode" },
+        "session": { "enum": ["new", "resume"] },
+        "model": { "type": "string", "description": "Псевдоним модели для харнеса" },
+        "tools": { "type": "array", "items": { "type": "string" }, "description": "Белый список MCP-инструментов" }
+      },
+      "additionalProperties": false
+    },
+    "edge": {
+      "type": "object",
+      "required": ["from", "to"],
+      "additionalProperties": false,
+      "properties": {
+        "from": { "type": "string", "pattern": "^(START|[a-z][a-z0-9_]*)$" },
+        "to": { "type": "string", "pattern": "^(END|[a-z][a-z0-9_]*)$" },
+        "when": { "$ref": "#/$defs/condition" },
+        "loop": {
+          "type": "object",
+          "required": ["max_iterations"],
+          "additionalProperties": false,
+          "properties": {
+            "max_iterations": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "counter": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+          }
+        }
+      }
+    },
+    "condition": {
+      "type": "string",
+      "description": "Условие вида {{nodes.<id>.field}} == 'value'; проверяется валидатором"
+    }
+  }
+}
