@@ -32,5 +32,18 @@ jobs:
           echo '{"critique": "{\"verdict\": \"approved\", \"notes\": \"ок\"}"}' > /tmp/fx.json
           python -m llmpipes.dryrun ../examples/doc-review.json \
             ../examples/doc-review.input.json --fixtures /tmp/fx.json
+      - name: Чекпоинты: сбой узла и возобновление (§8.4, DoD этапа 3)
+        run: |
+          echo '{"critique": "{\"verdict\": \"needs_fix\", \"notes\": \"поправь\"}"}' > /tmp/fx_bad.json
+          echo '{"critique": "{\"verdict\": \"approved\", \"notes\": \"ок\"}"}' > /tmp/fx_ok.json
+          set +e
+          python -m llmpipes.dryrun ../examples/doc-review.json \
+            ../examples/doc-review.input.json --fixtures /tmp/fx_bad.json \
+            --checkpoints /tmp/cp --run-id ci-demo --fail-on fix
+          rc=$?
+          set -e
+          test "$rc" -eq 1   # сбой узла — код 1, чекпоинт сохранён
+          python -m llmpipes.dryrun ../examples/doc-review.json \
+            --checkpoints /tmp/cp --resume ci-demo --fixtures /tmp/fx_ok.json
       - name: Проверка JSON-схемы
         run: python tests/check_schema.py

@@ -1,14 +1,15 @@
 # LLM Pipelines Platform
 
 Платформа визуальной сборки и исполнения LLM-конвейеров: визуальный редактор
-(Redirect: см. [LLM_Pipeline_Plan_v1.1.md](../../docs/LLM_Pipeline_Plan_v1.1.md)),
+(план — [LLM_Pipeline_Plan_v1.1.md](../docs/plan/LLM_Pipeline_Plan_v1.1.md)),
 единый JSON-DSL, два движка исполнения (Python на LangChain + LangGraph и C# на
 .NET 10 с Microsoft.Extensions.AI), брокер RabbitMQ, MCP-интеграции, мок-провайдер
 EchoMock, память на pgvector и журнал изменений в Git.
 
-> Статус: этап 1 дорожной карты — каркас репозитория, схема DSL, валидатор.
-> План и проектная документация: `docs/LLM_Pipeline_Plan_v1.1.md` (авторитетный
-> источник — `download/LLM_Pipeline_Plan.docx` / `.pdf` в корне проекта).
+> Статус: этапы 1–3 дорожной карты — каркас, DSL с валидатором, ядро dry-run
+> с петлями и чекпоинтами (55 тестов, CI зелёный).
+> План и проектная документация: `docs/plan/LLM_Pipeline_Plan_v1.1.md`
+> (авторитетный источник — DOCX/PDF в рабочем каталоге проекта).
 
 ## Структура репозитория
 
@@ -25,8 +26,9 @@ platform/
 │   └── code-review.json       # листинг 2: MCP, память, журнал изменений
 ├── engine-py/            # Python-движок (LangChain + LangGraph)
 │   ├── app/              # API-сервис (FastAPI)
-│   ├── llmpipes/         # ядро: компилятор, валидатор, реестр, EchoMock
-│   └── tests/            # pytest: схема + валидатор + контрактные тесты
+│   ├── llmpipes/         # ядро: компилятор, валидатор, реестр, EchoMock,
+│   │                     #        исполнитель графа и чекпоинты
+│   └── tests/            # pytest: схема + валидатор + ядро + чекпоинты
 ├── engine-dotnet/        # C#-движок (.NET 10) — каркас на этапе 4
 └── .github/workflows/    # CI: линтер + pytest
 ```
@@ -84,9 +86,32 @@ python3 -m llmpipes.dryrun ../examples/doc-review.json \
 лимита ребро перестаёт выполняться — обходная ветка либо `LoopLimitExceeded`),
 бюджет токенов `budget_tokens` и события трассы `run_started / node_started /
 node_finished / edge_taken / edge_skipped / loop_iteration / loop_guard /
-run_finished` — та же структура событий, что будет у боевого движка на
-LangGraph (этап 3), поэтому редактор подсвечивает узлы одинаково в обоих
-режимах. Тупик без маршрута к END завершается ошибкой `DeadEnd`.
+node_failed / run_resumed / run_finished` — та же структура событий, что будет
+у боевого движка на LangGraph, поэтому редактор подсвечивает узлы одинаково в
+обоих режимах. Тупик без маршрута к END завершается ошибкой `DeadEnd`.
+
+## Чекпоинты и возобновление после сбоя (§8.4)
+
+Снимок прогона сохраняется после каждого узла; при сбое узла (`NodeCrash`)
+или исчерпании бюджета (`TokenBudgetExceeded`) прогон возобновляется
+с места сбоя без повторения готовых узлов — счётчики петель и потраченные
+токены переживают перезапуск:
+
+```bash
+cd platform/engine-py
+# прогон со сбоем узла fix — код 1, чекпоинт в /tmp/cp
+python3 -m llmpipes.dryrun ../examples/doc-review.json \
+  ../examples/doc-review.input.json --fixtures /tmp/fx.json \
+  --checkpoints /tmp/cp --run-id demo --fail-on fix
+# устранили сбой — продолжаем с того же места
+python3 -m llmpipes.dryrun ../examples/doc-review.json \
+  --checkpoints /tmp/cp --resume demo --fixtures /tmp/fx.json
+```
+
+Хранилище абстрагировано протоколом `Checkpointer`: в памяти (тесты,
+редактор), файлы JSON (CLI) и PostgreSQL (этап 5, API и очереди). Снимок
+совместим только с неизменившейся схемой конвейера — слепок рёбер
+проверяется при возобновлении.
 
 ## Установка (этап 1: инфраструктурный контур)
 
