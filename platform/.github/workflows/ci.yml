@@ -27,5 +27,10 @@ jobs:
         run: |
           python -m llmpipes.validate ../examples/doc-review.json
           python -m llmpipes.validate ../examples/code-review.json
+      - name: Dry-run примера на EchoMock (без токенов, §8.3)
+        run: |
+          echo '{"critique": "{\"verdict\": \"approved\", \"notes\": \"ок\"}"}' > /tmp/fx.json
+          python -m llmpipes.dryrun ../examples/doc-review.json \
+            ../examples/doc-review.input.json --fixtures /tmp/fx.json
       - name: Проверка JSON-схемы
         run: python tests/check_schema.py

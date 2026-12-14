@@ -69,6 +69,25 @@ python3 -m llmpipes.validate ../../examples/doc-review.json
 условных рёбер, существование источников всех подстановок `{{...}}` и
 инструменты MCP-узлов по белому списку.
 
+## Dry-run: визуальный тест без токенов (§8.3)
+
+```bash
+cd platform/engine-py
+# фикстуры: {id узла: сценарный ответ} — детерминированный прогон
+echo '{"critique": "{\"verdict\": \"approved\", \"notes\": \"ок\"}"}' > /tmp/fx.json
+python3 -m llmpipes.dryrun ../examples/doc-review.json \
+  ../examples/doc-review.input.json --fixtures /tmp/fx.json
+```
+
+Исполнитель графа (пока на EchoMock) прогоняет конвейер от START до END:
+условные рёбра, петли с лимитом `max_iterations` (§5.4: после исчерпания
+лимита ребро перестаёт выполняться — обходная ветка либо `LoopLimitExceeded`),
+бюджет токенов `budget_tokens` и события трассы `run_started / node_started /
+node_finished / edge_taken / edge_skipped / loop_iteration / loop_guard /
+run_finished` — та же структура событий, что будет у боевого движка на
+LangGraph (этап 3), поэтому редактор подсвечивает узлы одинаково в обоих
+режимах. Тупик без маршрута к END завершается ошибкой `DeadEnd`.
+
 ## Установка (этап 1: инфраструктурный контур)
 
 ```bash

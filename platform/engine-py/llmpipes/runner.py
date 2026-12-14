@@ -2,7 +2,9 @@
 
 Исполняет валидный PipelineSpec на EchoMock без обращения к провайдеру:
 - последовательный проход по рёбрам от START, условные рёбра по `when`;
-- петли: лимит max_iterations, счётчик в state, LoopLimitExceeded → END;
+- петли (§5.4): счётчик — завершённые проходы тела петли; после исчерпания
+  лимита ребро перестаёт выполняться — обходная ветка либо LoopLimitExceeded,
+  тупик без маршрута к END — ошибка DeadEnd;
 - события трассы (node_started / node_finished / edge_taken / loop_guard /
   run_finished) — та же структура, что у боевого движка, поэтому редактор
   подсвечивает узлы и в визуальном тесте, и в реальном прогоне.
@@ -13,11 +15,12 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 
 from .domain import Edge, PipelineSpec
-from .echo_mock import ModelReply, ModelRegistry
-from .templates import SlotContext, resolve
+from .echo_mock import EchoMock, ModelRegistry, ModelReply
+from .templates import TEMPLATE_RE, SlotContext, resolve
 
 
 class LoopLimitExceeded(RuntimeError):
@@ -69,8 +72,8 @@ class GraphRunner:
             memory = self._mock_memory()   # визуальный тест: память пустыми заглушками
         ctx = SlotContext(input=input_data, nodes={}, state={}, memory=memory)
         result = RunResult(status="success")
-        counters: dict[str, int] = {}
         executed: set[str] = set()
+        guard_fired = False
 
         # в очередь кладём рёбра; условие when проверяем при извлечении,
         # чтобы ребро к END с невыполненным условием не завершало прогон
@@ -85,6 +88,23 @@ class GraphRunner:
                 self._emit(result, "edge_skipped", node=edge.frm,
                            detail=f"-> {edge.to}: условие ложно")
                 continue
+            # петля (§5.4): счётчик равен числу завершённых проходов тела —
+            # исполнений узла-источника ребра; после исчерпания лимита
+            # ребро перестаёт выполняться
+            if edge.is_loop:
+                counter = (edge.loop or {}).get("counter", f"loop_{edge.frm}")
+                limit = (edge.loop or {}).get("max_iterations", 1)
+                passes = result.nodes_executed.count(edge.frm)
+                ctx.state[counter] = passes
+                if passes >= limit:
+                    guard_fired = True
+                    self._emit(result, "loop_guard", node=edge.frm,
+                               detail=f"лимит {counter} исчерпан, ребро не выполняется")
+                    continue
+                self._emit(result, "loop_iteration", node=edge.frm,
+                           detail=f"{counter}={passes}")
+                # новая итерация: тело петли (включая потомков) исполняется заново
+                executed.clear()
             self._emit(result, "edge_taken", node=edge.frm, detail=f"-> {edge.to}")
             if edge.to == "END":
                 result.state = dict(ctx.state)
@@ -94,24 +114,9 @@ class GraphRunner:
             if node is None:
                 continue
             # повторный вход по обычному ребру — ромб сходится в один проход;
-            # повторный вход по петле разрешён и считаем итерацией ниже
-            if node.id in executed and not edge.is_loop:
+            # в петле executed.clear() разрешает телу исполниться заново
+            if node.id in executed:
                 continue
-
-            # guard петли: не входить, если лимит исчерпан
-            if edge.is_loop:
-                counter = (edge.loop or {}).get("counter", f"loop_{edge.frm}")
-                n = counters.get(counter, 0)
-                if n >= (edge.loop or {}).get("max_iterations", 1):
-                    self._emit(result, "loop_guard", node=edge.frm,
-                               detail=f"лимит {counter} исчерпан, выходим")
-                    continue
-                counters[counter] = n + 1
-                ctx.state[counter] = counters[counter]
-                # новая итерация петли: тело (включая потомков) исполняется заново
-                executed.clear()
-                self._emit(result, "loop_iteration", node=edge.frm,
-                           detail=f"{counter}={counters[counter]}")
 
             reply = self._execute_node(node, ctx, result)
             executed.add(node.id)
@@ -128,14 +133,22 @@ class GraphRunner:
             # маршрутизация: все исходящие рёбра; when фильтруется при извлечении
             queue.extend(self.spec.outgoing(node.id))
 
+        # очередь пуста, END не достигнут: все условные ветви легли ложными —
+        # тупик; если среди них была исчерпанная петля — LoopLimitExceeded (§5.4)
         result.state = dict(ctx.state)
-        self._emit(result, "run_finished", detail="очередь пуста без END")
+        result.status = "failed"
+        if guard_fired:
+            result.error = "LoopLimitExceeded"
+            self._emit(result, "run_finished",
+                       detail="лимит петли исчерпан, обходной ветки нет")
+        else:
+            result.error = "DeadEnd"
+            self._emit(result, "run_finished",
+                       detail="тупик: условные рёбра не дали маршрута к END")
         return result
 
     def _mock_memory(self) -> dict:
         """Пустые заглушки для всех {{memory.*}} узлов — визуальный тест без БД."""
-        import re
-        from .templates import TEMPLATE_RE
         mem: dict = {}
         for node in self.spec.nodes:
             for text in (node.raw.get("prompt"), node.raw.get("task"),
@@ -195,7 +208,6 @@ class GraphRunner:
     @staticmethod
     def _condition_holds(when: str, ctx: SlotContext) -> bool:
         """`{{nodes.x.field}} == 'value'` — та же семантика, что в CONDITION_RE."""
-        import re
         m = re.match(r"\{\{\s*nodes\.([a-z0-9_]+)\.([a-z0-9_]+)\s*\}\}\s*==\s*'([^']*)'",
                      when.strip())
         if not m:
@@ -222,13 +234,18 @@ def dry_run(spec: PipelineSpec, input_data: dict, mock=None) -> RunResult:
     return runner.run(input_data)
 
 
-def run_dry(doc: dict, input_data: dict) -> RunResult:
-    """Валидация + исполнение документа DSL одним вызовом (для CLI и тестов)."""
+def run_dry(doc: dict, input_data: dict, fixtures: dict | None = None) -> RunResult:
+    """Валидация + исполнение документа DSL одним вызовом (CLI и тесты).
+
+    fixtures — сценарные ответы узлов для EchoMock: детерминированные
+    прогоны в CI без траты токенов (план, §6 и §8.3).
+    """
     from .validate import compile_spec, validate_document
     result = validate_document(doc)
     if not result.ok:
         raise ValueError("документ не прошёл валидацию: " + "; ".join(str(e) for e in result.errors))
-    return dry_run(compile_spec(doc), input_data)
+    mock = EchoMock(mode="fixture", fixtures=fixtures or {})
+    return dry_run(compile_spec(doc), input_data, mock=mock)
 
 
 def format_events(events: list[TraceEvent]) -> str:

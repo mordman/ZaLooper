@@ -68,7 +68,7 @@ class ModelRegistry:
     mock: EchoMock | None = None
 
     @classmethod
-    def from_spec(cls, spec) -> "ModelRegistry":
+    def from_spec(cls, spec) -> ModelRegistry:
         mock = EchoMock()
         return cls(entries=dict(spec.models), mock=mock)
 

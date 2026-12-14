@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from llmpipes.dryrun import main as dryrun_main
 from llmpipes.echo_mock import EchoMock, ModelReply
-from llmpipes.runner import LoopLimitExceeded, dry_run, run_dry
+from llmpipes.runner import dry_run, run_dry
 from llmpipes.templates import SlotContext, UnknownSlotError, resolve
 from llmpipes.validate import compile_spec
 
@@ -103,8 +103,7 @@ def test_doc_review_loop_takes_fix_branch():
     spec = compile_spec(DOC_REVIEW)
     verdicts = iter([json.dumps({"verdict": "needs_fix", "notes": "поправь"}),
                      json.dumps({"verdict": "approved", "notes": "ок"})])
-    mock = EchoMock(mode="fixture",
-                    fixtures={})  # заполним динамически через боковую очередь
+
     class SequenceMock(EchoMock):
         def complete(self, node_id, prompt, output_format="text", model="echo"):
             self.calls.append(node_id)
@@ -122,22 +121,23 @@ def test_doc_review_loop_takes_fix_branch():
 
 
 def test_doc_review_loop_limit_stops():
-    """Лимит max_iterations=3 исчерпан — прогон выходит по guard, не зацикливаясь."""
+    """Лимит max_iterations=3 исчерпан: ребро петли перестаёт выполняться,
+    обходной ветки нет — прогон завершается ошибкой LoopLimitExceeded (§5.4)."""
     spec = compile_spec(DOC_REVIEW)
     mock = EchoMock(mode="fixture", fixtures={
         "critique": json.dumps({"verdict": "needs_fix", "notes": "ещё"}),
     })
     result = dry_run(spec, load("doc-review.input.json"), mock=mock)
-    assert result.status == "success"  # guard корректно завершает без END-вердикта
-    assert result.state["iterations"] == 3
+    assert result.status == "failed"
+    assert result.error == "LoopLimitExceeded"
+    assert result.state["iterations"] == 3   # завершённые проходы тела петли
     assert "loop_guard" in [e.type for e in result.events]
-    # узел fix вошёл ровно 3 раза
+    # узел fix вошёл ровно 3 раза — 4-го прохода лимит уже не даёт
     assert result.nodes_executed.count("fix") == 3
-    assert "fix" == result.nodes_executed[-1] or "critique" == result.nodes_executed[-1]
+    assert result.nodes_executed[-1] == "fix"
 
 
 def test_budget_exceeded_fails_run():
-    spec = compile_spec(DOC_REVIEW)
     doc = dict(DOC_REVIEW)
     doc["budget_tokens"] = 1  # любой вызов превышает бюджет
     from llmpipes.validate import validate_document
@@ -170,6 +170,14 @@ def test_run_dry_validates_first():
         run_dry(bad, {})
 
 
+def test_run_dry_with_fixtures():
+    """run_dry с fixtures даёт детерминированный прогон в CI без токенов."""
+    result = run_dry(DOC_REVIEW, {"document": "x"},
+                     fixtures={"critique": json.dumps({"verdict": "approved", "notes": "ок"})})
+    assert result.status == "success"
+    assert result.nodes_executed == ["draft", "critique"]
+
+
 # ── CLI ─────────────────────────────────────────────────────────────────────
 
 def test_dryrun_cli(tmp_path, capsys):
@@ -177,20 +185,37 @@ def test_dryrun_cli(tmp_path, capsys):
     pipeline.write_text(json.dumps(DOC_REVIEW, ensure_ascii=False), encoding="utf-8")
     inp = tmp_path / "in.json"
     inp.write_text(json.dumps({"document": "x"}), encoding="utf-8")
-    rc = dryrun_main([str(pipeline), str(inp)])
+    fx = tmp_path / "fx.json"
+    fx.write_text(json.dumps({"critique": json.dumps({"verdict": "approved", "notes": "ок"})}),
+                  encoding="utf-8")
+    rc = dryrun_main([str(pipeline), str(inp), "--fixtures", str(fx)])
     captured = capsys.readouterr()
     assert rc == 0
     assert "Статус: success" in captured.out
     assert "Трасса:" in captured.out
 
 
-def test_dryrun_cli_exit_code_on_failure(tmp_path, capsys):
-    doc = dict(DOC_REVIEW)
-    doc["budget_tokens"] = 1
+def test_dryrun_cli_dead_end_without_fixtures(tmp_path, capsys):
+    """Без фикстур EchoMock эхом отвечает без вердикта — обе ветви ложны,
+    тупик честно отражается кодом 1 и ошибкой DeadEnd."""
     pipeline = tmp_path / "p.json"
-    pipeline.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    pipeline.write_text(json.dumps(DOC_REVIEW, ensure_ascii=False), encoding="utf-8")
     inp = tmp_path / "in.json"
     inp.write_text(json.dumps({"document": "x"}), encoding="utf-8")
     rc = dryrun_main([str(pipeline), str(inp)])
     assert rc == 1
-    assert "TokenBudgetExceeded" in capsys.readouterr().out
+    assert "DeadEnd" in capsys.readouterr().out
+
+
+def test_dryrun_cli_exit_code_on_failure(tmp_path, capsys):
+    """Вердикт needs_fix зацикливает до исчерпания лимита — LoopLimitExceeded."""
+    pipeline = tmp_path / "p.json"
+    pipeline.write_text(json.dumps(DOC_REVIEW, ensure_ascii=False), encoding="utf-8")
+    inp = tmp_path / "in.json"
+    inp.write_text(json.dumps({"document": "x"}), encoding="utf-8")
+    fx = tmp_path / "fx.json"
+    fx.write_text(json.dumps({"critique": json.dumps({"verdict": "needs_fix", "notes": "ещё"})}),
+                  encoding="utf-8")
+    rc = dryrun_main([str(pipeline), str(inp), "--fixtures", str(fx)])
+    assert rc == 1
+    assert "LoopLimitExceeded" in capsys.readouterr().out
