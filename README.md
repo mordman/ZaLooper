@@ -7,6 +7,11 @@
 
 ## Текущее состояние
 
+- **14.12.2026 — разработка запущена, этапы 1–3 дорожной карты** (статус: в работе):
+  каркас платформы (docker-compose, схема DSL v1.1, примеры, валидатор — 28 тестов, CI)
+  и ядро dry-run на EchoMock (шаблоны, реестр моделей, исполнитель графа с петлями
+  по §5.4, CLI `dryrun --fixtures` — всего 45 тестов, CI зелёный).
+  Структура кода — в [platform/README.md](platform/README.md).
 - **14.12.2026 — план платформы v1.1** (статус: на утверждение):
   [docs/plan/LLM_Pipeline_Plan_v1.1.md](docs/plan/LLM_Pipeline_Plan_v1.1.md).
   Изменения относительно v1.0 — в [docs/plan/CHANGELOG.md](docs/plan/CHANGELOG.md).
@@ -15,6 +20,7 @@
 
 | Путь | Назначение |
 | --- | --- |
+| `platform/` | Код платформы: схема DSL, валидатор, Python-движок (этапы 1–3), позже C#-движок |
 | `docs/plan/LLM_Pipeline_Plan_v1.1.md` | Полный план платформы (Markdown; авторитетный источник — DOCX/PDF) |
 | `docs/plan/CHANGELOG.md` | История версий плана |
 
