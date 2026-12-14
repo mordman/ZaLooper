@@ -1,0 +1,816 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Редактор LLM-конвейеров — прототип этапа 6</title>
+<style>
+  :root {
+    --bg: #0f1117; --panel: #171a23; --panel2: #1d2130;
+    --text: #e6e9f2; --muted: #8b93a7; --accent: #5b8cff;
+    --ok: #34c98e; --warn: #ffb84d; --err: #ff5d6c; --loop: #b96cff;
+    --edge: #4a5168; --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif;
+    display: flex; flex-direction: column; height: 100vh; height: 100dvh;
+  }
+  header {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 10px 14px; background: var(--panel);
+    border-bottom: 1px solid #232735;
+  }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; font-weight: 600; }
+  header .spacer { flex: 1; }
+  .badge {
+    font-size: 11px; padding: 3px 8px; border-radius: 99px;
+    background: var(--panel2); color: var(--muted);
+  }
+  .badge.ok { color: var(--ok); }
+  .badge.err { color: var(--err); }
+  button {
+    font: inherit; color: var(--text); background: var(--panel2);
+    border: 1px solid #2a2f40; padding: 7px 12px; border-radius: 8px;
+    cursor: pointer; white-space: nowrap;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  input, select, textarea {
+    font: inherit; color: var(--text); background: #12141c;
+    border: 1px solid #2a2f40; border-radius: 8px; padding: 6px 8px;
+    width: 100%;
+  }
+  input:focus, textarea:focus, select:focus { outline: none; border-color: var(--accent); }
+  main { display: flex; flex: 1; min-height: 0; min-width: 0; }
+  /* ── палитра ── */
+  #palette {
+    width: 148px; padding: 10px; background: var(--panel);
+    border-right: 1px solid #232735; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;
+  }
+  @media (max-width: 640px) {
+    main { flex-direction: column; }
+    #palette { width: auto; flex-direction: row; flex-wrap: wrap;
+      border-right: none; border-bottom: 1px solid #232735; }
+    #palette h2 { width: 100%; }
+    #props { width: auto; border-left: none; border-top: 1px solid #232735;
+      max-height: 45vh; }
+  }
+  #palette h2 { font-size: 12px; color: var(--muted); margin: 4px 0; font-weight: 600; }
+  .pal-item {
+    padding: 8px; border-radius: 8px; background: var(--panel2);
+    border: 1px solid #2a2f40; cursor: grab; font-size: 13px;
+    user-select: none; display: flex; align-items: center; gap: 8px;
+  }
+  .pal-item:active { cursor: grabbing; }
+  .pal-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+  .dot-llm { background: var(--accent); }
+  .dot-router { background: var(--warn); }
+  .dot-tool { background: var(--ok); }
+  .dot-agent { background: var(--loop); }
+  .dot-map { background: #64d2ff; }
+  .dot-reduce { background: #ff9f7a; }
+  .dot-human { background: var(--err); }
+  /* ── холст ── */
+  #canvas-wrap { flex: 1; position: relative; overflow: hidden; min-width: 0; }
+  #canvas { position: absolute; inset: 0; background:
+    radial-gradient(#1b1f2b 1px, transparent 1px) 0 0 / 24px 24px; }
+  svg.wires { position: absolute; inset: 0; width: 100%; height: 100%;
+    pointer-events: none; }
+  svg.wires path { stroke: var(--edge); stroke-width: 2; fill: none; }
+  svg.wires path.loop { stroke: var(--loop); }
+  svg.wires path.taken { stroke: var(--ok); }
+  svg.wires path.skipped { stroke: var(--err); stroke-dasharray: 5 4; }
+  svg.wires path.pending { stroke: var(--accent); }
+  .node {
+    position: absolute; width: 150px; border-radius: var(--radius);
+    background: var(--panel); border: 1.5px solid var(--edge);
+    padding: 8px 10px; cursor: move; user-select: none;
+  }
+  .node.selected { border-color: var(--accent); box-shadow: 0 0 0 3px #5b8cff33; }
+  .node .n-type { font-size: 10px; letter-spacing: .4px; color: var(--muted); }
+  .node .n-id { font-weight: 600; margin-top: 2px; }
+  .node .n-sub { font-size: 11px; color: var(--muted); margin-top: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .node .state {
+    position: absolute; top: -8px; right: -8px; width: 16px; height: 16px;
+    border-radius: 50%; background: var(--panel2); border: 1px solid #2a2f40;
+    font-size: 10px; line-height: 14px; text-align: center; color: #fff;
+  }
+  .node.state-running .state { background: var(--warn); animation: pulse 1s infinite; }
+  .node.state-success .state { background: var(--ok); }
+  .node.state-failed .state { background: var(--err); }
+  @keyframes pulse { 50% { opacity: .4; } }
+  .port {
+    position: absolute; width: 11px; height: 11px; border-radius: 50%;
+    background: var(--accent); border: 2px solid var(--bg);
+    top: 50%; transform: translateY(-50%); cursor: crosshair;
+  }
+  .port.out { right: -6px; }
+  .port.in { left: -6px; }
+  /* ── свойства ── */
+  #props {
+    width: 300px; padding: 12px; background: var(--panel);
+    border-left: 1px solid #232735; overflow-y: auto; flex-shrink: 0;
+  }
+  #props h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
+  .field { margin-bottom: 10px; }
+  .field label { display: block; font-size: 11px; color: var(--muted);
+    margin-bottom: 4px; }
+  #props .hint { font-size: 11px; color: var(--muted); margin-top: 8px; }
+  #props .edge-row { display: flex; gap: 6px; margin-bottom: 8px;
+    align-items: center; }
+  #props .edge-row input { flex: 1; }
+  .del-btn { color: var(--err); border-color: #3a2530; }
+  /* ── трасса ── */
+  #trace {
+    height: 150px; border-top: 1px solid #232735; background: #0c0e14;
+    padding: 8px 12px; overflow-y: auto; font-family: ui-monospace, Consolas,
+    monospace; font-size: 12px; flex-shrink: 0;
+  }
+  #trace .ev { color: var(--muted); }
+  #trace .ev b { color: var(--text); font-weight: 500; }
+  #trace .ev.ok b { color: var(--ok); }
+  #trace .ev.err b { color: var(--err); }
+  dialog {
+    background: var(--panel); color: var(--text); border: 1px solid #2a2f40;
+    border-radius: 12px; max-width: min(640px, 92vw); width: 640px; padding: 16px;
+  }
+  dialog::backdrop { background: #0009; }
+  dialog textarea { min-height: 300px; font-family: ui-monospace, monospace;
+    font-size: 12px; }
+  .dialog-row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
+  @media (max-width: 900px) {
+    #props { position: absolute; right: 0; top: 0; bottom: 0; z-index: 5;
+      transform: translateX(100%); transition: transform .2s; }
+    #props.open { transform: none; }
+  }
+  @media (max-width: 640px) {
+    header { padding: 8px; }
+    header h1 { font-size: 14px; }
+    #trace { height: 120px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Редактор конвейеров</h1>
+  <span class="badge" id="draft-badge">черновик</span>
+  <span class="spacer"></span>
+  <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+    API <input id="api-url" style="width:150px" value="/v1" title="Базовый URL API (или http://host:8000/v1)">
+  </label>
+  <button id="btn-validate">Валидировать</button>
+  <button id="btn-test">Визуальный тест</button>
+  <button id="btn-json">DSL JSON</button>
+  <button id="btn-reset" class="del-btn">Сброс</button>
+</header>
+<main>
+  <nav id="palette">
+    <h2>Палитра</h2>
+    <div class="pal-item" draggable="true" data-type="llm">
+      <span class="pal-dot dot-llm"></span>LLM-узел</div>
+    <div class="pal-item" draggable="true" data-type="router">
+      <span class="pal-dot dot-router"></span>Router</div>
+    <div class="pal-item" draggable="true" data-type="tool">
+      <span class="pal-dot dot-tool"></span>Tool (MCP)</div>
+    <div class="pal-item" draggable="true" data-type="agent">
+      <span class="pal-dot dot-agent"></span>Agent</div>
+    <div class="pal-item" draggable="true" data-type="map">
+      <span class="pal-dot dot-map"></span>Map</div>
+    <div class="pal-item" draggable="true" data-type="reduce">
+      <span class="pal-dot dot-reduce"></span>Reduce</div>
+    <div class="pal-item" draggable="true" data-type="human">
+      <span class="pal-dot dot-human"></span>Human</div>
+    <h2>Листинг 1</h2>
+    <button id="btn-listing1" title="Собрать пример из плана">Загрузить</button>
+  </nav>
+  <div id="canvas-wrap">
+    <div id="canvas"></div>
+    <svg class="wires" id="wires"><defs>
+      <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
+              markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#4a5168"/>
+      </marker>
+    </defs></svg>
+  </div>
+  <aside id="props">
+    <h2>Свойства</h2>
+    <div id="props-body"><p class="hint">Выберите узел на холсте или создайте новый, перетащив элемент палитры. Соедините узлы, протянув от правого порта к левому.</p></div>
+  </aside>
+</main>
+<div id="trace"><div class="ev">— трасса пуста: запустите визуальный тест —</div></div>
+
+<!-- Листинг 1 из плана (§5, листинг 1): стартовый черновик редактора -->
+<script type="application/json" id="listing1-json">
+{
+  "schema_version": "1.1",
+  "id": "urn:pipeline:doc-review:1",
+  "name": "Проверка документа с петлёй качества",
+  "budget_tokens": 20000,
+  "input_schema": {
+    "type": "object",
+    "properties": { "document": { "type": "string" } },
+    "required": ["document"]
+  },
+  "models": {
+    "author-strong": { "model": "gpt-4o", "temperature": 0.7, "max_tokens": 4000 },
+    "reviewer-fast": { "model": "gpt-4o-mini", "temperature": 0, "max_tokens": 1500 }
+  },
+  "nodes": [
+    { "id": "draft", "type": "llm", "model": "author-strong",
+      "prompt": "Черновик ответа по документу: {{input.document}}" },
+    { "id": "critique", "type": "llm", "model": "reviewer-fast",
+      "output": { "format": "json" },
+      "prompt": "Критика черновика, верни {\"verdict\": \"approved\" | \"needs_fix\", \"notes\": ...}" },
+    { "id": "fix", "type": "llm", "model": "author-strong",
+      "prompt": "Устрани замечания: {{nodes.critique.notes}}" }
+  ],
+  "edges": [
+    { "from": "START", "to": "draft" },
+    { "from": "draft", "to": "critique" },
+    { "from": "critique", "to": "fix",
+      "when": "{{nodes.critique.verdict}} == 'needs_fix'" },
+    { "from": "critique", "to": "END",
+      "when": "{{nodes.critique.verdict}} == 'approved'" },
+    { "from": "fix", "to": "draft",
+      "loop": { "max_iterations": 3, "counter": "iterations" } }
+  ]
+}
+</script>
+
+<dialog id="dlg-json">
+  <h2 style="margin-top:0">DSL конвейера (JSON)</h2>
+  <textarea id="json-area" spellcheck="false"></textarea>
+  <div class="dialog-row">
+    <button id="btn-json-close">Закрыть</button>
+    <button id="btn-json-apply" class="primary">Применить</button>
+  </div>
+</dialog>
+
+<dialog id="dlg-test">
+  <h2 style="margin-top:0">Визуальный тест на EchoMock (без токенов, §8.3)</h2>
+  <p class="hint" style="margin-top:0">Вход прогона и сценарные ответы узлов
+  (EchoMock-фикстуры). Формат фикстуры — JSON-значение ответа узла.</p>
+  <div class="field"><label>Вход ({{input.*}})</label>
+    <textarea id="test-input" rows="4" spellcheck="false"></textarea></div>
+  <div class="field"><label>Фикстуры узлов ({id узла: JSON-ответ})</label>
+    <textarea id="test-fixtures" rows="5" spellcheck="false"></textarea></div>
+  <div class="dialog-row">
+    <button id="btn-test-cancel">Отмена</button>
+    <button id="btn-test-run" class="primary">Запустить прогон</button>
+  </div>
+</dialog>
+
+<script>
+"use strict";
+/* ─────────────────────────────────────────────────────────────────────────
+ * Прототип визуального редактора (этап 6, план §10): холст узлов и рёбер,
+ * палитра типов, панель свойств, автосохранение черновика в localStorage,
+ * визуальный тест на EchoMock через REST API этапа 5.
+ * React Flow / DevExtreme подключаются на боевой сборке; здесь — тот же
+ * контракт данных (модель → DSL-JSON → API), но на vanilla JS без внешних
+ * зависимостей.
+ *────────────────────────────────────────────────────────────────────────*/
+const LS_KEY = "llmpipes.editor.draft.v1";
+
+const state = {
+  nodes: [],            // {id, type, x, y, model, prompt, ...raw}
+  edges: [],            // {from, to, when, loop}
+  selected: null,       // id выбранного узла
+  models: {},           // псевдонимы → {model, ...}
+  inputSchema: null,    // input_schema (обязателен при {{input.*}} в промптах)
+  budget_tokens: null,
+  pipelineId: "",
+  name: "",
+};
+
+/* ── автосохранение черновика (DoD: черновик переживает перезагрузку) ── */
+function saveDraft() {
+  localStorage.setItem(LS_KEY, JSON.stringify(state));
+  const b = document.getElementById("draft-badge");
+  b.textContent = "черновик сохранён " +
+    new Date().toLocaleTimeString("ru-RU");
+}
+function loadDraft() {
+  const raw = localStorage.getItem(LS_KEY);
+  if (!raw) return false;
+  try {
+    Object.assign(state, JSON.parse(raw));
+    return state.nodes.length > 0;
+  } catch { return false; }
+}
+
+/* ── DSL: модель редактора ↔ JSON-документ (§5) ── */
+function toDSL() {
+  const nodes = state.nodes.map(n => {
+    const out = { id: n.id, type: n.type };
+    if (n.type === "llm" || n.type === "agent" || n.type === "map") {
+      if (n.model) out.model = n.model;
+      if (n.type === "llm") {
+        if (n.prompt) out.prompt = n.prompt;
+        if (n.outputJson) out.output = { format: "json" };
+      }
+      if (n.type === "agent" && n.task) out.task = n.task;
+    }
+    if (n.type === "tool") { out.tool = n.tool || n.id; if (n.payload)
+      out.payload = n.payload; }
+    if (n.type === "router" && n.expr) out.expr = n.expr;
+    if (n.type === "reduce" && n.strategy) out.strategy = n.strategy;
+    return out;
+  });
+  const edges = state.edges.map(e => {
+    const out = { from: e.from, to: e.to };
+    if (e.when) out.when = e.when;
+    if (e.loop) out.loop = e.loop;
+    return out;
+  });
+  const doc = { schema_version: "1.1" };
+  if (state.pipelineId) doc.id = state.pipelineId;
+  if (state.name) doc.name = state.name;
+  if (state.budget_tokens) doc.budget_tokens = state.budget_tokens;
+  if (Object.keys(state.models).length) doc.models = state.models;
+  if (state.inputSchema) doc.input_schema = state.inputSchema;
+  doc.nodes = nodes;
+  doc.edges = edges;
+  return doc;
+}
+function fromDSL(doc) {
+  state.nodes = [];
+  state.edges = (doc.edges || []).map(e => ({ ...e }));
+  state.models = doc.models || {};
+  state.inputSchema = doc.input_schema || null;
+  state.budget_tokens = doc.budget_tokens || null;
+  state.pipelineId = doc.id || "";
+  state.name = doc.name || "";
+  const cols = 3, dx = 210, dy = 120, x0 = 60, y0 = 60;
+  (doc.nodes || []).forEach((n, i) => {
+    state.nodes.push({
+      id: n.id, type: n.type, model: n.model || "",
+      prompt: n.prompt || "", task: n.task || "", tool: n.tool || "",
+      expr: n.expr || "", strategy: n.strategy || "",
+      outputJson: (n.output || {}).format === "json",
+      x: x0 + (i % cols) * dx, y: y0 + Math.floor(i / cols) * dy,
+    });
+  });
+}
+
+/* ── холст: рендер узлов и рёбер ── */
+const canvas = document.getElementById("canvas");
+const wires = document.getElementById("wires");
+
+function nodeById(id) { return state.nodes.find(n => n.id === id); }
+
+function render() {
+  canvas.innerHTML = "";
+  for (const n of state.nodes) canvas.appendChild(renderNode(n));
+  renderWires();
+}
+
+function renderNode(n) {
+  const el = document.createElement("div");
+  el.className = "node" + (state.selected === n.id ? " selected" : "") +
+    (n.runState ? " state-" + n.runState : "");
+  el.style.left = n.x + "px";
+  el.style.top = n.y + "px";
+  el.dataset.id = n.id;
+  const sub = n.type === "llm" ? (n.model || "без модели")
+    : n.type === "agent" ? "OpenCode" : n.type === "tool" ? (n.tool || "инструмент")
+    : n.type === "router" ? (n.expr || "маршрут") : "";
+  el.innerHTML =
+    `<span class="state">${n.runState === "success" ? "✓"
+      : n.runState === "failed" ? "✕" : n.runState === "running" ? "…" : ""}</span>` +
+    `<div class="n-type">${n.type}</div>` +
+    `<div class="n-id">${n.id}</div>` +
+    `<div class="n-sub">${sub}</div>`;
+  el.addEventListener("mousedown", ev => startDragNode(ev, n));
+  el.addEventListener("click", () => { state.selected = n.id; render();
+    renderProps(); });
+  const pIn = document.createElement("div");
+  pIn.className = "port in"; el.appendChild(pIn);
+  const pOut = document.createElement("div");
+  pOut.className = "port out";
+  pOut.addEventListener("mousedown", ev => startDragEdge(ev, n.id));
+  el.appendChild(pOut);
+  return el;
+}
+
+function nodeAnchor(n, side) {
+  const el = canvas.querySelector(`.node[data-id="${n.id}"]`);
+  if (!el) return { x: n.x + 75, y: n.y + 30 };
+  const r = el.getBoundingClientRect();
+  return { x: n.x + (side === "out" ? 150 : 0) , y: n.y + r.height / 2 };
+}
+
+function renderWires() {
+  const paths = [];
+  for (const e of state.edges) {
+    const a = nodeById(e.from), b = e.to === "END" ? null : nodeById(e.to);
+    if (!a) continue;
+    const p1 = nodeAnchor(a, "out");
+    const p2 = b ? nodeAnchor(b, "in")
+      : { x: canvas.clientWidth - 40, y: 70 };   // END — правый край
+    const mid = (p1.x + p2.x) / 2;
+    const cls = ["loop" , e.runState].filter(Boolean).join(" ");
+    paths.push(`<path class="${cls}" marker-end="url(#arrow)"
+      d="M ${p1.x} ${p1.y} C ${mid} ${p1.y}, ${mid} ${p2.y}, ${p2.x} ${p2.y}"/>`);
+  }
+  wires.innerHTML = wires.querySelector("defs").outerHTML + paths.join("");
+}
+
+/* ── перетаскивание узлов ── */
+function startDragNode(ev, n) {
+  if (ev.target.classList.contains("port")) return;
+  ev.preventDefault();
+  const sx = ev.clientX - n.x, sy = ev.clientY - n.y;
+  const move = e => { n.x = e.clientX - sx; n.y = e.clientY - sy; render(); };
+  const up = () => {
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    saveDraft();
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+}
+
+/* ── проведение ребра ── */
+let wireDrag = null;
+function startDragEdge(ev, fromId) {
+  ev.preventDefault(); ev.stopPropagation();
+  wireDrag = { from: fromId, x: ev.clientX, y: ev.clientY };
+  const move = e => {
+    if (!wireDrag) return;
+    const a = nodeAnchor(nodeById(wireDrag.from), "out");
+    wires.insertAdjacentHTML("beforeend",
+      `<path class="pending" d="M ${a.x} ${a.y} L ${e.clientX} ${e.clientY}"/>`);
+    wireDrag.x = e.clientX; wireDrag.y = e.clientY;
+  };
+  const up = e => {
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    const target = document.elementFromPoint(e.clientX, e.clientY);
+    const nodeEl = target && target.closest && target.closest(".node");
+    if (nodeEl) {
+      const to = nodeEl.dataset.id;
+      if (to !== wireDrag.from &&
+          !state.edges.some(x => x.from === wireDrag.from && x.to === to)) {
+        state.edges.push({ from: wireDrag.from, to });
+        saveDraft(); render(); renderProps();
+      }
+    }
+    wireDrag = null; render();
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+}
+
+/* ── панель свойств ── */
+function renderProps() {
+  const body = document.getElementById("props-body");
+  const n = state.selected ? nodeById(state.selected) : null;
+  if (!n) {
+    body.innerHTML = `<div class="field"><label>Название конвейера</label>
+      <input id="p-name" value="${esc(state.name)}"></div>
+      <div class="field"><label>Идентификатор (urn:pipeline:...)</label>
+      <input id="p-id" value="${esc(state.pipelineId)}"></div>
+      <div class="field"><label>Бюджет токенов (необязательно)</label>
+      <input id="p-budget" type="number" value="${state.budget_tokens || ""}"></div>
+      <p class="hint">Схема входа (JSON Schema): обязательна, если промпты
+      используют {{input.*}}</p>
+      <div class="field"><textarea id="p-input-schema" rows="4">${esc(
+        state.inputSchema ? JSON.stringify(state.inputSchema, null, 1)
+        : "")}</textarea></div>
+      <p class="hint">Модели реестра (JSON, необязательно):</p>
+      <div class="field"><textarea id="p-models" rows="4">${esc(
+        JSON.stringify(state.models, null, 1))}</textarea></div>`;
+    body.querySelectorAll("input,textarea").forEach(inp =>
+      inp.addEventListener("change", () => {
+        state.name = val("p-name"); state.pipelineId = val("p-id");
+        state.budget_tokens = +val("p-budget") || null;
+        try { state.models = JSON.parse(val("p-models") || "{}"); }
+        catch { /* битый JSON моделей не роняет редактор */ }
+        try { state.inputSchema = JSON.parse(val("p-input-schema") || "null"); }
+        catch { /* битая схема входа не роняет редактор */ }
+        saveDraft();
+      }));
+    return;
+  }
+  const fields = [`<div class="field"><label>Идентификатор узла</label>
+    <input id="p-id" value="${esc(n.id)}"></div>`];
+  if (["llm", "agent", "map"].includes(n.type))
+    fields.push(`<div class="field"><label>Модель (псевдоним реестра)</label>
+      <input id="p-model" value="${esc(n.model || "")}"></div>`);
+  if (n.type === "llm") {
+    fields.push(`<div class="field"><label>Промпт — слоты {{input.x}},
+      {{nodes.id.field}}, {{memory.scope.name}}</label>
+      <textarea id="p-prompt" rows="4">${esc(n.prompt)}</textarea></div>`);
+    fields.push(`<div class="field"><label>Формат выхода</label>
+      <select id="p-json"><option value="">текст</option>
+      <option value="json"${n.outputJson ? " selected" : ""}>json</option>
+      </select></div>`);
+  }
+  if (n.type === "agent")
+    fields.push(`<div class="field"><label>Задача харнесу (OpenCode)</label>
+      <textarea id="p-task" rows="3">${esc(n.task)}</textarea></div>`);
+  if (n.type === "tool")
+    fields.push(`<div class="field"><label>Инструмент MCP</label>
+      <input id="p-tool" value="${esc(n.tool)}"></div>`);
+  if (n.type === "router")
+    fields.push(`<div class="field"><label>Выражение маршрута</label>
+      <input id="p-expr" value="${esc(n.expr)}"></div>`);
+  if (n.type === "reduce")
+    fields.push(`<div class="field"><label>Стратегия</label>
+      <select id="p-strategy">
+      <option>concat</option><option>summary</option>
+      <option>best</option></select></div>`);
+  fields.push(`<h2 style="margin-top:14px">Рёбра из узла</h2>`);
+  const outs = state.edges.map((e, i) => ({ e, i }))
+    .filter(({ e }) => e.from === n.id);
+  if (!outs.length) fields.push(`<p class="hint">Нет рёбер. Протяните от правого порта узла к следующему.</p>`);
+  outs.forEach(({ e, i }) => {
+    fields.push(`<div class="edge-row">
+      <input value="${esc(e.to)}" data-edge="${i}" data-prop="to" title="Куда">
+      <input value="${esc(e.when || "")}" data-edge="${i}" data-prop="when"
+        placeholder="условие when" title="Условие {{nodes.x.y}} == '...'">
+      <button class="del-btn" data-edge-del="${i}">×</button></div>`);
+    fields.push(`<div class="edge-row" style="padding-left:8px">
+      <label style="flex:1;font-size:11px;color:var(--muted)">петля:
+      max_iterations</label>
+      <input style="width:70px" type="number" min="1" value="${(e.loop || {}).max_iterations || ""}"
+        data-edge="${i}" data-prop="loop" placeholder="—"></div>`);
+  });
+  fields.push(`<button id="btn-del-node" class="del-btn" style="margin-top:10px">
+    Удалить узел</button>`);
+  body.innerHTML = fields.join("");
+  body.querySelectorAll("[data-edge]").forEach(inp =>
+    inp.addEventListener("change", () => {
+      const e = state.edges[+inp.dataset.edge];
+      const prop = inp.dataset.prop;
+      if (prop === "to") e.to = inp.value;
+      if (prop === "when") e.when = inp.value || undefined;
+      if (prop === "loop") {
+        const it = +inp.value;
+        e.loop = it > 0 ? { max_iterations: it, counter:
+          "loop_" + n.id } : undefined;
+      }
+      saveDraft(); render(); renderProps();
+    }));
+  body.querySelectorAll("[data-edge-del]").forEach(btn =>
+    btn.addEventListener("click", () => {
+      state.edges.splice(+btn.dataset.edgeDel, 1);
+      saveDraft(); render(); renderProps();
+    }));
+  const bind = (id, prop) => {
+    const el = body.querySelector("#" + id);
+    if (el) el.addEventListener("change", () => {
+      n[prop] = el.value; saveDraft(); render();
+    });
+  };
+  bind("p-model", "model"); bind("p-prompt", "prompt");
+  bind("p-task", "task"); bind("p-tool", "tool"); bind("p-expr", "expr");
+  const pj = body.querySelector("#p-json");
+  if (pj) pj.addEventListener("change", () => {
+    n.outputJson = pj.value === "json"; saveDraft(); });
+  const st = body.querySelector("#p-strategy");
+  if (st) st.value = n.strategy || "concat",
+    st.addEventListener("change", () => { n.strategy = st.value; saveDraft(); });
+  const pid = body.querySelector("#p-id");
+  pid.addEventListener("change", () => {
+    const old = n.id; n.id = pid.value;
+    state.edges.forEach(e => {
+      if (e.from === old) e.from = n.id;
+      if (e.to === old) e.to = n.id;
+    });
+    state.selected = n.id; saveDraft(); render(); renderProps();
+  });
+  body.querySelector("#btn-del-node").addEventListener("click", () => {
+    state.nodes = state.nodes.filter(x => x.id !== n.id);
+    state.edges = state.edges.filter(e => e.from !== n.id && e.to !== n.id);
+    state.selected = null; saveDraft(); render(); renderProps();
+  });
+}
+
+/* ── палитра: перетаскивание и добавление ── */
+document.querySelectorAll(".pal-item").forEach(item => {
+  item.addEventListener("dragstart", ev =>
+    ev.dataTransfer.setData("text/plain", item.dataset.type));
+});
+canvas.addEventListener("dragover", ev => ev.preventDefault());
+canvas.addEventListener("drop", ev => {
+  ev.preventDefault();
+  const type = ev.dataTransfer.getData("text/plain");
+  if (!type) return;
+  const base = type + "_" + Math.random().toString(36).slice(2, 6);
+  state.nodes.push({ id: base, type, x: ev.offsetX - 75, y: ev.offsetY - 30,
+    model: "", prompt: "", outputJson: false });
+  state.selected = base;
+  saveDraft(); render(); renderProps();
+});
+
+/* ── диалог DSL JSON ── */
+const dlg = document.getElementById("dlg-json");
+document.getElementById("btn-json").addEventListener("click", () => {
+  document.getElementById("json-area").value =
+    JSON.stringify(toDSL(), null, 2);
+  dlg.showModal();
+});
+document.getElementById("btn-json-close").addEventListener("click",
+  () => dlg.close());
+document.getElementById("btn-json-apply").addEventListener("click", () => {
+  try {
+    fromDSL(JSON.parse(document.getElementById("json-area").value));
+    saveDraft(); render(); renderProps(); dlg.close();
+  } catch (err) { alert("DSL не применён: " + err.message); }
+});
+
+/* ── визуальный тест через API: диалог сценария ── */
+function apiUrl(path) {
+  const base = document.getElementById("api-url").value.replace(/\/$/, "");
+  return base.startsWith("http") ? base + path : path;
+}
+
+const dlgTest = document.getElementById("dlg-test");
+document.getElementById("btn-test").addEventListener("click", () => {
+  document.getElementById("test-input").value =
+    JSON.stringify(sampleInput(toDSL()), null, 1);
+  document.getElementById("test-fixtures").value =
+    JSON.stringify(defaultFixtures(), null, 1);
+  dlgTest.showModal();
+});
+document.getElementById("btn-test-cancel").addEventListener("click",
+  () => dlgTest.close());
+
+function defaultFixtures() {
+  /* для критики-узлов с форматом json — вердикт approved: визуальный
+     тест по умолчанию проходит счастливый путь */
+  const fx = {};
+  state.nodes.forEach(n => {
+    if (n.type === "llm" && n.outputJson && /verdict|критик|review/i
+        .test(n.id + " " + (n.prompt || ""))) {
+      fx[n.id] = { verdict: "approved", notes: "визуальный тест: ок" };
+    }
+  });
+  return fx;
+}
+
+document.getElementById("btn-test-run").addEventListener("click", async () => {
+  let input = {}, fixtures = {};
+  try {
+    input = JSON.parse(document.getElementById("test-input").value || "{}");
+    fixtures = JSON.parse(
+      document.getElementById("test-fixtures").value || "{}");
+  } catch (err) {
+    alert("битый JSON: " + err.message);
+    return;
+  }
+  dlgTest.close();
+  await runVisualTest(input, fixtures);
+});
+
+async function runVisualTest(input, fixtures) {
+  const doc = toDSL();
+  traceClear();
+  try {
+    const pub = await fetch(apiUrl("/pipelines"), { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ document: doc }) });
+    if (!pub.ok) { const j = await pub.json();
+      flashBadge("DSL не прошёл валидацию", "err");
+      (j.detail || []).forEach(d => trace(d.code + "@" + d.path + ": " +
+        d.message, "err"));
+      return; }
+    const pid = (await pub.json()).pipeline_id;
+    const run = await fetch(apiUrl("/runs"), { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pipeline_id: pid, input,
+        fixtures }) });
+    if (!run.ok) { flashBadge("прогон не запущен: " + run.status, "err");
+      return; }
+    const { run_id } = await run.json();
+    flashBadge("прогон " + run_id, "ok");
+    state.nodes.forEach(n => n.runState = "running");
+    render();
+    await pollStatus(run_id);
+  } catch (err) {
+    flashBadge("API недоступен: " + err.message, "err");
+  }
+}
+
+document.getElementById("btn-validate").addEventListener("click", async () => {
+  const doc = toDSL();
+  try {
+    const r = await fetch(apiUrl("/pipelines"), { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ document: doc }) });
+    const j = await r.json();
+    if (r.ok) flashBadge("валиден: опубликован", "ok");
+    else flashBadge("ошибки: " + (j.detail || []).map(d =>
+      d.code + "@" + d.path).join("; "), "err");
+  } catch (err) {
+    flashBadge("API недоступен: " + err.message, "err");
+  }
+});
+
+function sampleInput(doc) {
+  /* черновик поля входа: слоты {{input.x}} из промптов */
+  const input = {};
+  const schema = doc.input_schema || {};
+  const props = schema.properties || {};
+  Object.keys(props).forEach(k =>
+    input[k] = "пример " + k);
+  if (!Object.keys(input).length) {
+    const re = /\{\{\s*input\.([a-zA-Z0-9_]+)\s*\}\}/g;
+    state.nodes.forEach(n => {
+      let m; const text = (n.prompt || "") + (n.task || "");
+      while ((m = re.exec(text))) input[m[1]] = "пример " + m[1];
+    });
+  }
+  return input;
+}
+
+async function pollStatus(run_id) {
+  const deadline = Date.now() + 60000;
+  while (Date.now() < deadline) {
+    const st = await (await fetch(apiUrl("/runs/" + run_id))).json();
+    markRunNodes(st);
+    if (["success", "failed", "cancelled"].includes(st.status)) {
+      flashBadge("итог: " + st.status, st.status === "success" ? "ok" : "err");
+      trace("run_finished: " + st.status +
+        (st.error ? " (" + st.error + ")" : ""), st.status === "success" ? "" : "err");
+      return;
+    }
+    await new Promise(r => setTimeout(r, 250));
+  }
+  flashBadge("таймаут визуального теста", "err");
+}
+
+function markRunNodes(st) {
+  const done = ((st.summary || {}).nodes_executed) || [];
+  const finished = ["success", "failed", "cancelled"].includes(st.status);
+  state.nodes.forEach(n => {
+    if (done.includes(n.id)) n.runState = "success";
+    else if (n.runState !== "failed") n.runState = finished ? null : "running";
+  });
+  render();
+}
+
+/* ── трасса и бейдж ── */
+function trace(msg, cls) {
+  const el = document.getElementById("trace");
+  el.insertAdjacentHTML("beforeend",
+    `<div class="ev ${cls || ""}"><b>${esc(msg)}</b></div>`);
+  el.scrollTop = el.scrollHeight;
+}
+function traceClear() {
+  document.getElementById("trace").innerHTML = "";
+}
+let badgeTimer = null;
+function flashBadge(text, cls) {
+  const b = document.getElementById("draft-badge");
+  b.textContent = text;
+  b.className = "badge " + (cls || "");
+}
+/* автосохранение: не чаще раза в секунду (debounce) */
+let saveTimer = null;
+function saveDraftDebounced() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveDraft, 1000);
+}
+
+/* ── листинг 1 из плана: черновик → критика → доработка (петля) ── */
+document.getElementById("btn-listing1").addEventListener("click", () => {
+  const listing = JSON.parse(
+    document.getElementById("listing1-json").textContent);
+  fromDSL(listing);
+  state.selected = null;
+  saveDraft(); render(); renderProps();
+});
+
+/* ── сброс ── */
+document.getElementById("btn-reset").addEventListener("click", () => {
+  if (!confirm("Очистить черновик?")) return;
+  localStorage.removeItem(LS_KEY);
+  state.nodes = []; state.edges = []; state.selected = null;
+  state.models = {}; state.pipelineId = ""; state.name = "";
+  state.inputSchema = null;
+  render(); renderProps();
+  document.getElementById("draft-badge").textContent = "черновик";
+});
+
+/* ── утилиты ── */
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function val(id) { const el = document.getElementById(id);
+  return el ? el.value : ""; }
+
+window.addEventListener("resize", renderWires);
+
+/* ── старт: черновик из localStorage или пустой холст ── */
+if (!loadDraft()) document.getElementById("btn-listing1").click();
+else { render(); renderProps(); }
+</script>
+</body>
+</html>

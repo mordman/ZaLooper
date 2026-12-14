@@ -6,10 +6,11 @@
 .NET 10 с Microsoft.Extensions.AI), брокер RabbitMQ, MCP-интеграции, мок-провайдер
 EchoMock, память на pgvector и журнал изменений в Git.
 
-> Статус: этапы 1–5 дорожной карты — каркас, DSL с валидатором, ядро dry-run
-> с петлями и чекпоинтами, LangGraph-компиляция, C#-движок .NET 10 и слой
+> Статус: этапы 1–6 дорожной карты — каркас, DSL с валидатором, ядро dry-run
+> с петлями и чекпоинтами, LangGraph-компиляция, C#-движок .NET 10, слой
 > API/очередей (REST + SSE, RabbitMQ/in-process, пул воркеров, отмена,
-> бэкпрессура 429; 77 pytest + 19 xUnit).
+> бэкпрессура 429) и редактор с CLI (холст узлов/рёбер, автосохранение,
+> визуальный тест на EchoMock; 86 pytest + 19 xUnit).
 > План и проектная документация: `docs/plan/LLM_Pipeline_Plan_v1.1.md`
 > (авторитетный источник — DOCX/PDF в рабочем каталоге проекта).
 
@@ -29,8 +30,10 @@ platform/
 ├── engine-py/            # Python-движок (LangChain + LangGraph)
 │   ├── llmpipes/         # ядро: валидатор, реестр, EchoMock, исполнитель,
 │   │                     #        чекпоинты, компиляция в LangGraph (§7.2),
-│   │                     #        брокер, пул воркеров и REST API (этап 5)
+│   │                     #        брокер, пул воркеров, REST API и CLI
 │   └── tests/            # pytest: схема + ядро + чекпоинты + эквивалентность
+├── editor/               # визуальный редактор (этап 6): самодостаточный
+│   └── index.html        #        прототип холста — React Flow на боевой сборке
 ├── engine-dotnet/        # C#-движок (.NET 10) — этап 4: домен, DSL, EchoMock,
 │   └──                   #        исполнитель с чекпоинтами + xUnit (§7.2)
 └── .github/workflows/    # CI: ruff + pytest + smoke REST API + dotnet build/test

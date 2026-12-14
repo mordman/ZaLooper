@@ -49,7 +49,10 @@ class EchoMock:
         if node_id in self.fail_on:
             raise RuntimeError(f"EchoMock: эмулированный сбой узла {node_id}")
         if self.mode == "fixture" and node_id in self.fixtures:
-            text = self.fixtures[node_id]  # заготовка отвечает в целевом формате
+            # заготовка отвечает в целевом формате; dict/list — JSON-строкой
+            fx = self.fixtures[node_id]
+            text = (json.dumps(fx, ensure_ascii=False)
+                    if isinstance(fx, (dict, list)) else str(fx))
         elif self.mode == "template":
             text = self.template
         else:

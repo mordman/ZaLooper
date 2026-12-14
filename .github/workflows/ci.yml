@@ -32,7 +32,7 @@ jobs:
           echo '{"critique": "{\"verdict\": \"approved\", \"notes\": \"ок\"}"}' > /tmp/fx.json
           python -m llmpipes.dryrun ../examples/doc-review.json \
             ../examples/doc-review.input.json --fixtures /tmp/fx.json
-      - name: Чекпоинты: сбой узла и возобновление (§8.4, DoD этапа 3)
+      - name: 'Чекпоинты: сбой узла и возобновление (§8.4, DoD этапа 3)'
         run: |
           echo '{"critique": "{\"verdict\": \"needs_fix\", \"notes\": \"поправь\"}"}' > /tmp/fx_bad.json
           echo '{"critique": "{\"verdict\": \"approved\", \"notes\": \"ок\"}"}' > /tmp/fx_ok.json
@@ -76,6 +76,22 @@ jobs:
               assert st["status"] == "success", st
               print("API smoke OK:", st["summary"]["nodes_executed"])
           EOF
+      - name: 'Этап 6: CLI (validate → run → сбой → resume)'
+        run: |
+          echo '{"critique": "{\"verdict\": \"needs_fix\", \"notes\": \"x\"}"}' > /tmp/fx_bad.json
+          echo '{"critique": "{\"verdict\": \"approved\", \"notes\": \"ок\"}"}' > /tmp/fx_ok.json
+          python -m llmpipes.cli validate ../examples/doc-review.json
+          python -m llmpipes.cli run ../examples/doc-review.json \
+            ../examples/doc-review.input.json --fixtures /tmp/fx_ok.json
+          set +e
+          python -m llmpipes.cli run ../examples/doc-review.json \
+            ../examples/doc-review.input.json --fixtures /tmp/fx_bad.json \
+            --checkpoints /tmp/cp --run-id cli-ci --fail-on fix
+          rc=$?
+          set -e
+          test "$rc" -eq 1
+          python -m llmpipes.cli run ../examples/doc-review.json \
+            --fixtures /tmp/fx_ok.json --checkpoints /tmp/cp --resume cli-ci
 
   dotnet-engine:
     runs-on: ubuntu-latest
