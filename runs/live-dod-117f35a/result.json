@@ -1,0 +1,12 @@
+{
+  "status": "success",
+  "nodes_executed": [
+    "implement",
+    "collect_diff",
+    "review",
+    "commit"
+  ],
+  "state": {
+    "tokens_spent": 0
+  }
+}
