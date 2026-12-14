@@ -6,8 +6,9 @@
 .NET 10 с Microsoft.Extensions.AI), брокер RabbitMQ, MCP-интеграции, мок-провайдер
 EchoMock, память на pgvector и журнал изменений в Git.
 
-> Статус: этапы 1–3 дорожной карты — каркас, DSL с валидатором, ядро dry-run
-> с петлями и чекпоинтами (55 тестов, CI зелёный).
+> Статус: этапы 1–4 дорожной карты — каркас, DSL с валидатором, ядро dry-run
+> с петлями и чекпоинтами, LangGraph-компиляция и C#-движок .NET 10
+> (64 pytest + 19 xUnit, контрактная эквивалентность движков).
 > План и проектная документация: `docs/plan/LLM_Pipeline_Plan_v1.1.md`
 > (авторитетный источник — DOCX/PDF в рабочем каталоге проекта).
 
@@ -25,12 +26,12 @@ platform/
 │   ├── doc-review.json        # листинг 1: петля «эскиз → критика → доработка»
 │   └── code-review.json       # листинг 2: MCP, память, журнал изменений
 ├── engine-py/            # Python-движок (LangChain + LangGraph)
-│   ├── app/              # API-сервис (FastAPI)
-│   ├── llmpipes/         # ядро: компилятор, валидатор, реестр, EchoMock,
-│   │                     #        исполнитель графа и чекпоинты
-│   └── tests/            # pytest: схема + валидатор + ядро + чекпоинты
-├── engine-dotnet/        # C#-движок (.NET 10) — каркас на этапе 4
-└── .github/workflows/    # CI: линтер + pytest
+│   ├── llmpipes/         # ядро: валидатор, реестр, EchoMock, исполнитель,
+│   │                     #        чекпоинты, компиляция в LangGraph (§7.2)
+│   └── tests/            # pytest: схема + ядро + чекпоинты + эквивалентность
+├── engine-dotnet/        # C#-движок (.NET 10) — этап 4: домен, DSL, EchoMock,
+│   └──                   #        исполнитель с чекпоинтами + xUnit (§7.2)
+└── .github/workflows/    # CI: ruff + pytest + dotnet build/test
 ```
 
 ## DSL: краткая справка
@@ -112,6 +113,31 @@ python3 -m llmpipes.dryrun ../examples/doc-review.json \
 редактор), файлы JSON (CLI) и PostgreSQL (этап 5, API и очереди). Снимок
 совместим только с неизменившейся схемой конвейера — слепок рёбер
 проверяется при возобновлении.
+
+## Два движка, один DSL (§7.2, этапы 3–4)
+
+Тот же JSON-DSL исполняется двумя способами с идентичной семантикой —
+рёбра оцениваются при завершении узла-источника, петли по §5.4, бюджет,
+события трассы:
+
+- **Python:** `llmpipes.runner.GraphRunner` — ядро dry-run и визуального
+  теста; `llmpipes.graph_compile.compile_to_langgraph` — компиляция в
+  LangGraph StateGraph (боевой путь: шлюзы LangChain, чекпоинтеры
+  MemorySaver/SqliteSaver/PostgresSaver, возобновление по thread_id);
+- **C# (.NET 10):** `LlmPipes.Core` — порт ядра: домен, парсер DSL,
+  семантический валидатор, EchoMock, исполнитель с чекпоинтами
+  (интерфейс `ILLMGateway` — точка подключения `IChatClient`
+  из Microsoft.Extensions.AI на этапе 5).
+
+Эквивалентность закреплена контрактными тестами: листинги 1–2 плана
+(`examples/doc-review.json`, `examples/code-review.json`) дают в обоих
+движках одинаковые статусы, последовательности узлов, счётчики итераций,
+потраченные токены и порядок событий — 64 pytest + 19 xUnit.
+
+```bash
+cd platform/engine-dotnet
+dotnet build --nologo && dotnet test --no-build --nologo   # C#-движок
+```
 
 ## Установка (этап 1: инфраструктурный контур)
 

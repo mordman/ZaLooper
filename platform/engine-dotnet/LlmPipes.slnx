@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LlmPipes.Core/LlmPipes.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LlmPipes.Tests/LlmPipes.Tests.csproj" />
+  </Folder>
+</Solution>
