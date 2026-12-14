@@ -7,6 +7,23 @@
 
 ## Текущее состояние
 
+- **14.12.2026 — этап 7 дорожной карты выполнен** (интеграции, DoD: «код → ревью»
+  оставляет коммиты и PR в ZaLooper; конвейер читает память предыдущих
+  прогонов): контур интеграций по плану §8 — порты домена и адаптеры:
+  `llmpipes.memory` (IMemoryStore: InProcess/JsonFile-хранилища, политика
+  memory.load/save из DSL, retain_days; заметки ревью — в промпты следующих
+  прогонов слотами {{memory.*}}), `llmpipes.harness` (IHarnessGateway:
+  OpenCode-адаптер по HTTP + EchoHarness-заглушка для CI; узлы agent),
+  `llmpipes.mcp_tools` (IToolConnector: MCP-клиент stdio/http с белым списком
+  из mcp_servers DSL + Echo-заглушка; узлы tool; ToolNotAllowed вне списка),
+  `llmpipes.git_journal` (IGitJournal: ветки runs/<id>, conventional commits,
+  push + PR в ZaLooper по GITHUB_TOKEN). Воркер собирает контур по env
+  (HARNESS_OPENCODE_URL, TOOL_CONNECTOR, MEMORY_DIR, JOURNAL_REPO_DIR);
+  без переменных — все на заглушках, регрессия не задета. Live-DoD
+  исполнен по-настоящему: прогон code-review.json через WorkerPool
+  закоммитил артефакты в ветку runs/live-dod-117f35a, запушил её и открыл
+  PR #2. 11 новых тестов (всего 97 pytest + 19 xUnit). Дорожная карта
+  §12 закрыта полностью: этапы 1–7.
 - **14.12.2026 — этап 6 дорожной карты выполнен** (редактор и CLI, DoD: сборка мышью
   + визуальный тест + живучесть черновика): прототип визуального редактора
   `platform/editor/index.html` — холст узлов/рёбер (перетаскивание из палитры,

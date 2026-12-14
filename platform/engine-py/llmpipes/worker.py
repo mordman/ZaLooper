@@ -7,6 +7,14 @@ ENGINE=langgraph — компиляция в StateGraph §7.2) и публику
 сверяется с уже исполненными — дубль отбрасывается до прогона, поэтому
 повторная доставка (requeue после смерти воркера) не даёт двойной выдачи.
 
+Этап 7 — контур интеграций собирается по переменным окружения:
+  HARNESS_OPENCODE_URL — боевой харнес OpenCode (иначе EchoHarness);
+  TOOL_CONNECTOR=mcp   — настоящий MCP-клиент (иначе EchoToolConnector);
+  MEMORY_DIR           — файловое хранилище памяти (JsonFileMemory);
+  JOURNAL_REPO_DIR     — рабочая копия ZaLooper для журнала изменений,
+  GITHUB_TOKEN         — push ветки прогона и pull request (§8.4).
+Без переменных всё работает на заглушках — dry-run и CI без токенов.
+
 Отмена прогона (§9.2): cooperative — задача cancel снимает флаг running,
 воркер видит его перед запуском следующего узла и завершает прогон
 статусом cancelled, сохраняя возобновимый чекпоинт (§8.4).
@@ -14,6 +22,7 @@ ENGINE=langgraph — компиляция в StateGraph §7.2) и публику
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -22,6 +31,10 @@ from pathlib import Path
 from .broker import Broker, Task, TaskResult
 from .checkpoints import Checkpointer, JsonFileCheckpointer
 from .echo_mock import EchoMock
+from .git_journal import journal_from_config
+from .harness import harness_from_config
+from .mcp_tools import tool_connector_from_config
+from .memory import JsonFileMemory, MemoryPolicy
 from .runner import GraphRunner, RunResult, dry_run
 from .validate import compile_spec
 
@@ -41,6 +54,8 @@ class WorkerPool:
     results: dict = field(default_factory=dict)       # run_id → TaskResult
     _consume_task: asyncio.Task | None = None
     _stopping: bool = False
+    _journal_last_sha: str = ""                        # журнал §8.4: SHA коммита
+    _journal_pr_url: str = ""                          # и URL pull request
 
     # ── Жизненный цикл пула ─────────────────────────────────────────────
     async def start(self) -> None:
@@ -105,18 +120,101 @@ class WorkerPool:
             result = await asyncio.to_thread(
                 self._run_core, task, spec, mock)
         self._finish(task, result)
+        # этап 7: память и журнал — после прогона, сбой не валит воркер
+        try:
+            self._save_memory(doc, task, result)
+        except Exception as exc:  # noqa: BLE001 — память не роняет прогон
+            await self._event("memory_error", task.run_id, detail=str(exc)[:160])
+        try:
+            self._journal_run(doc, task, result)
+        except Exception as exc:
+            from .git_journal import GitJournalError
+            if not isinstance(exc, GitJournalError):
+                raise
+            await self._event("journal_error", task.run_id, detail=str(exc)[:160])
         await self.publish_trace(task.run_id, result)
 
     def _run_core(self, task: Task, spec, mock) -> RunResult:
         """Прогон ядром GraphRunner с проверкой отмены после каждого узла."""
+        doc = self.pipelines.get(task.payload.get("pipeline_id", ""), {})
         runner = GraphRunner(spec=spec, checkpointer=self.checkpointer,
-                             cancel_check=lambda: task.run_id in self.cancelled)
+                             cancel_check=lambda: task.run_id in self.cancelled,
+                             harness=harness_from_config(
+                                 os.environ.get("HARNESS_OPENCODE_URL"),
+                                 fixtures=task.payload.get("fixtures") or {}),
+                             tools=tool_connector_from_config(
+                                 doc, live=os.environ.get("TOOL_CONNECTOR") == "mcp",
+                                 fixtures=task.payload.get("fixtures") or {}))
         runner.registry.mock = mock
+        # память (§8.4): заметки прошлых прогонов → слоты {{memory.*}}
+        memory = self._load_memory(doc, task)
         if task.payload.get("resume"):
             return runner.run(input_data=None, run_id=task.run_id,
                               resume_run_id=task.run_id)
         return runner.run(input_data=task.payload.get("input") or {},
-                          run_id=task.run_id)
+                          run_id=task.run_id, memory=memory)
+
+    def _journal_run(self, doc: dict, task: Task, result) -> None:
+        """Журнал изменений (§8.4): артефакты прогона — в ветку runs/<id>.
+
+        JOURNAL_REPO_DIR — рабочая копия ZaLooper (том в контейнере);
+        без неё — NullJournal, прогон не трогает git. push и PR — только
+        при GITHUB_TOKEN и pull_request: true в DSL.
+        """
+        from .git_journal import run_artifacts
+        block = doc.get("change_journal") or {}
+        if not block:
+            return
+        repo_dir = os.environ.get("JOURNAL_REPO_DIR")
+        journal = journal_from_config(doc, task.run_id, repo_dir=repo_dir)
+        entry = run_artifacts(task.run_id, spec_id(doc),
+                              doc, {"status": result.status,
+                                    "nodes_executed": result.nodes_executed,
+                                    "state": result.state})
+        sha = journal.commit(entry)
+        if repo_dir and block.get("pull_request"):
+            journal.push()
+            url = journal.pull_request(
+                title=f"Прогон {task.run_id}: {spec_id(doc)}",
+                body=f"Артефакты прогона {task.run_id} конвейера "
+                     f"{spec_id(doc)}. Статус: {result.status}. "
+                     f"Узлы: {result.nodes_executed}.")
+            self._journal_pr_url = url
+        self._journal_last_sha = sha
+
+    def _load_memory(self, doc: dict, task: Task) -> dict | None:
+        """Память прогонов из хранилища: MEMORY_DIR задан — JsonFileMemory."""
+        if not doc.get("memory"):
+            return None
+        policy = MemoryPolicy.from_doc(doc)
+        memory_dir = os.environ.get("MEMORY_DIR")
+        if not memory_dir:
+            return None          # без хранилища — слоты остаются заглушками
+        store = JsonFileMemory(memory_dir)
+        return policy.memory_for_run(store)
+
+    def _save_memory(self, doc: dict, task: Task, result: RunResult) -> None:
+        """Сохранить заметки прогона по политике memory.save (§8.4)."""
+        block = doc.get("memory")
+        if not block:
+            return
+        policy = MemoryPolicy.from_doc(doc)
+        if policy.save_on != "run_end" or result.status != "success":
+            return
+        memory_dir = os.environ.get("MEMORY_DIR")
+        if not memory_dir:
+            return
+        store = JsonFileMemory(memory_dir)
+        notes = {}
+        for name in policy.save_fields or []:
+            # summary/decisions берутся из выходов узлов прогона
+            for out in result.node_outputs.values():
+                if isinstance(out, dict) and name in out:
+                    notes[name] = out[name]
+                    break
+        if notes:
+            store.save(policy.scope, notes)
+            store.prune(policy.retain_days)
 
     def _run_langgraph(self, task: Task, spec, mock) -> RunResult:
         """Прогон компиляцией в StateGraph (§7.2) — ENGINE=langgraph."""
@@ -157,6 +255,11 @@ class WorkerPool:
 
 
 # ── Быстрый прогон без пула (для API-тестов и CLI) ──────────────────────────
+
+def spec_id(doc: dict) -> str:
+    """Идентификатор конвейера из документа DSL (для журнала и событий)."""
+    return str(doc.get("id", ""))
+
 
 def run_task_sync(doc: dict, input_data: dict, *, run_id: str,
                   fixtures: dict | None = None,

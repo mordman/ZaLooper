@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from .checkpoints import Checkpoint, Checkpointer
 from .domain import Edge, PipelineSpec
 from .echo_mock import EchoMock, ModelRegistry, ModelReply
+from .harness import HarnessGateway
+from .mcp_tools import ToolConnector
 from .templates import TEMPLATE_RE, SlotContext, resolve
 
 
@@ -86,6 +88,8 @@ class GraphRunner:
     registry: ModelRegistry | None = None
     checkpointer: Checkpointer | None = None
     cancel_check: Callable[[], bool] | None = None   # кооперативная отмена (§9.2)
+    harness: HarnessGateway | None = None   # узлы agent (§8.2, этап 7)
+    tools: ToolConnector | None = None       # узлы tool MCP (§8.1, этап 7)
 
     def __post_init__(self):
         if self.registry is None:
@@ -339,19 +343,41 @@ class GraphRunner:
             out = reply.as_json() if output_format == "json" else {"text": reply.text}
         elif node.type == "agent":
             task = resolve(raw.get("task", ""), ctx)
-            reply = self.registry.gateway_for(node.model).complete(node.id, task)
-            out = {"report": reply.text, "changed_files": [], "verdict": "approve"}
+            if self.harness is not None:
+                # боевой контур §8.2: OpenCode-сайдкар или его заглушка
+                hr = self.harness.execute(node.id, task,
+                                          session=raw.get("session", "new"),
+                                          tools=raw.get("tools"),
+                                          model=node.model)
+                out = hr.as_json()
+                reply = ModelReply(text=hr.report, usage=hr.usage)
+            else:
+                # до этапа 7 и в тестах: заглушка исполнителя, контракт
+                # выхода узла agent тот же (§7.2)
+                reply = self.registry.gateway_for(node.model).complete(node.id, task)
+                out = {"report": reply.text, "changed_files": [], "verdict": "approve"}
         elif node.type == "tool":
             payload = raw.get("payload")
-            out = {"tool": raw.get("tool"), "payload": payload, "result": "ok"}
-            mock = self.registry.mock if self.registry else None
-            if mock is not None and node.id in mock.fixtures:
-                # фикстура заменяет результат инструмента — для контрактных тестов
-                try:
-                    out.update(json.loads(mock.fixtures[node.id]))
-                except json.JSONDecodeError:
-                    out["result"] = mock.fixtures[node.id]
-            reply = ModelReply(text="ok", usage={})
+            if self.tools is not None:
+                # боевой контур §8.1: MCP-инструмент из белого списка DSL
+                tr = self.tools.call(raw.get("server", ""),
+                                     raw.get("tool", node.id), payload)
+                out = tr.as_json()
+                reply = ModelReply(text=json.dumps(tr.value, ensure_ascii=False)
+                                  if isinstance(tr.value, (dict, list)) else str(tr.value),
+                                  usage={})
+                if not tr.ok:
+                    raise RuntimeError(f"MCP {raw.get('server')}.{raw.get('tool')}: {tr.error}")
+            else:
+                out = {"tool": raw.get("tool"), "payload": payload, "result": "ok"}
+                mock = self.registry.mock if self.registry else None
+                if mock is not None and node.id in mock.fixtures:
+                    # фикстура заменяет результат инструмента — для контрактных тестов
+                    try:
+                        out.update(json.loads(mock.fixtures[node.id]))
+                    except json.JSONDecodeError:
+                        out["result"] = mock.fixtures[node.id]
+                reply = ModelReply(text="ok", usage={})
         elif node.type == "reduce":
             out = {"strategy": raw["strategy"], "value": "reduced"}
             reply = ModelReply(text="reduced", usage={})
