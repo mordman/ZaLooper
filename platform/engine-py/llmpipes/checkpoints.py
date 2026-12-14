@@ -31,6 +31,8 @@ SAFE_ID = re.compile(r"[^A-Za-z0-9._-]")
 class Checkpoint:
     """Снимок прогона между узлами: всё, что нужно продолжить исполнение."""
 
+    VERSION = 2   # v1 — рёбра в очереди без оценки; v2 — только оценённые
+
     run_id: str
     pipeline_id: str
     edges_fingerprint: str          # слепок рёбер — защита от несовместимой схемы
@@ -45,7 +47,7 @@ class Checkpoint:
     queue: list[int]                # индексы рёбер spec.edges в порядке готовности
     events: list[dict]              # события трассы до снимка
     guard_fired: bool = False       # срабатывал ли loop_guard (точность трассы)
-    version: int = 1
+    version: int = VERSION
 
     def to_dict(self) -> dict:
         return asdict(self)

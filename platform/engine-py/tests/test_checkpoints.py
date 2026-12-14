@@ -131,10 +131,9 @@ def test_node_crash_saves_resumable_checkpoint():
     assert saved.executed == ["critique", "draft"]
     fix_edge = next(i for i, e in enumerate(spec.edges)
                     if e.frm == "critique" and e.to == "fix")
-    end_edge = next(i for i, e in enumerate(spec.edges)
-                    if e.frm == "critique" and e.to == "END")
-    assert saved.queue == [fix_edge, end_edge]
-    # упавшее ребро — в голове очереди; за ним не проверенное critique->END
+    # в очереди только ведущее к упавшему узлу ребро: critique→END уже
+    # оценено и отклонено при завершении critique (вычисление у источника)
+    assert saved.queue == [fix_edge]
 
 
 def test_resume_after_crash_completes_without_replay():
@@ -198,6 +197,18 @@ def test_resume_rejects_changed_schema():
     runner = GraphRunner(spec=spec2, checkpointer=cp)
     with pytest.raises(ValueError, match="несовместим"):
         runner.run(resume_run_id="r1")
+
+
+def test_resume_rejects_old_checkpoint_format():
+    """Чекпоинт старого формата (рёбра без оценки) не возобновляется."""
+    spec = compile_spec(DOC_REVIEW)
+    cp = MemoryCheckpointer()
+    dry_run(spec, INPUT, mock=EchoMock(mode="fixture", fixtures={
+        "critique": NEEDS_FIX, }), checkpointer=cp, run_id="old")
+    cp.runs["old"].version = 1          # симуляция формата v1
+    runner = GraphRunner(spec=spec, checkpointer=cp)
+    with pytest.raises(ValueError, match="формате"):
+        runner.run(resume_run_id="old")
 
 
 def test_resume_completed_run_short_circuits():

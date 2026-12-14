@@ -1,12 +1,15 @@
 """Исполнитель графа для dry-run и визуального теста (план, §5.4, §8.3, §10.2).
 
 Исполняет валидный PipelineSpec на EchoMock без обращения к провайдеру:
-- последовательный проход по рёбрам от START, условные рёбра по `when`;
+- последовательный проход по рёбрам от START; исходящие рёбра узла
+  оцениваются в момент его завершения (_take_edges): условие `when` и
+  лимит петли — единый момент вычисления с LangGraph-компиляцией (§7.2),
+  трассы движков совпадают;
 - петли (§5.4): счётчик — завершённые проходы тела петли; после исчерпания
   лимита ребро перестаёт выполняться — обходная ветка либо LoopLimitExceeded,
   тупик без маршрута к END — ошибка DeadEnd;
 - чекпоинты (§8.4): снимок после каждого узла; сбой узла (NodeCrash) и
-  исчерпание бюджета токенов сохраняют снимок с «возвращёнными» рёбрами,
+  исчерпание бюджета токенов сохраняют снимок с оценёнными рёбрами,
   и прогон возобновляется с места сбоя без повторения готовых узлов;
 - события трассы (run_started / node_started / node_finished / edge_taken /
   edge_skipped / loop_iteration / loop_guard / node_failed / run_resumed /
@@ -14,7 +17,7 @@
   подсвечивает узлы и в визуальном тесте, и в реальном прогоне.
 
 Это контрактная база эквивалентности движков (§7.2) и ядро, поверх которого
-на этапе 3 подключается LangGraph-исполнение с боевыми шлюзами.
+работает LangGraph-компиляция (graph_compile.py) с боевыми шлюзами.
 """
 from __future__ import annotations
 
@@ -104,12 +107,11 @@ class GraphRunner:
         ctx = SlotContext(input=deepcopy(dict(input_data)), nodes={}, state={},
                           memory=memory)
         result = RunResult(status="success", run_id=run_id or uuid.uuid4().hex[:12])
-        queue: list[Edge] = [e for e in self.spec.edges if e.frm == "START"]
         self._emit(result, "run_started",
                    detail=f"pipeline={self.spec.id} run={result.run_id}")
+        queue = self._take_edges("START", ctx, result, executed=set())
         return self._loop(ctx, result, executed=set(), queue=queue,
-                          guard_fired=False, spent=0,
-                          input_data=dict(input_data), memory=memory)
+                          spent=0, input_data=dict(input_data), memory=memory)
 
     def _resume(self, run_id: str) -> RunResult:
         """Восстановление прогона из чекпоинта: сверка схемы, затем цикл."""
@@ -124,6 +126,10 @@ class GraphRunner:
                 f"чекпоинт {cp.run_id} несовместим со схемой конвейера: "
                 f"чекпоинт {cp.pipeline_id}/{cp.edges_fingerprint}, "
                 f"сейчас {self.spec.id}/{fp}")
+        if cp.version != Checkpoint.VERSION:
+            raise ValueError(
+                f"чекпоинт {cp.run_id} записан в формате v{cp.version} "
+                f"(актуален v{Checkpoint.VERSION}) — перезапустите прогон")
         ctx = SlotContext(input=cp.input, nodes=cp.nodes, state=cp.state,
                           memory=cp.memory)
         result = RunResult(status="success", run_id=cp.run_id, resumed=True,
@@ -140,45 +146,65 @@ class GraphRunner:
                           f"в очереди рёбер: {len(cp.queue)}")
         return self._loop(ctx, result, executed=set(cp.executed),
                           queue=[self.spec.edges[i] for i in cp.queue],
-                          guard_fired=cp.guard_fired,
                           spent=int(cp.state.get("tokens_spent", 0)),
                           input_data=cp.input, memory=cp.memory)
 
-    # ── Цикл исполнения: общий для нового прогона и возобновления ──
-    def _loop(self, ctx: SlotContext, result: RunResult, executed: set[str],
-              queue: list[Edge], guard_fired: bool, spent: int,
-              input_data: dict, memory: dict) -> RunResult:
-        budget = self.spec.budget_tokens or 10**9
-        # в очередь кладём рёбра; условие when проверяем при извлечении,
-        # чтобы ребро к END с невыполненным условием не завершало прогон
-        while queue:
-            edge = queue.pop(0)
+    def _take_edges(self, src: str, ctx: SlotContext, result: RunResult,
+                    executed: set[str], emit: bool = True) -> list[Edge]:
+        """Оценить исходящие рёбра узла-источника (§5.4): события и отбор.
+
+        Условие `when` и лимит петли вычисляются в момент завершения
+        источника — тот же момент, что у LangGraph-компиляции (§7.2),
+        поэтому трассы обоих движков совпадают. Ссылка условия на ещё
+        не исполненный узел даёт пустое значение (условие ложно).
+
+        петля: счётчик равен числу завершённых проходов тела — исполнений
+        узла-источника ребра; после исчерпания лимита ребро не выполняется;
+        новая итерация сбрасывает executed — тело исполняется заново.
+        emit=False — «тихая» оценка для чекпоинта при исчерпании бюджета:
+        решения фиксируются без событий трассы.
+        """
+        taken: list[Edge] = []
+        for edge in self.spec.outgoing(src):
+            # порядок как в ядре до §7.2: сначала условие, затем защита петли
             if edge.when is not None and not self._condition_holds(edge.when, ctx):
-                self._emit(result, "edge_skipped", node=edge.frm,
-                           detail=f"-> {edge.to}: условие ложно")
+                if emit:
+                    self._emit(result, "edge_skipped", node=edge.frm,
+                               detail=f"-> {edge.to}: условие ложно")
                 continue
-            # петля (§5.4): счётчик равен числу завершённых проходов тела —
-            # исполнений узла-источника ребра; после исчерпания лимита
-            # ребро перестаёт выполняться
             if edge.is_loop:
                 counter = (edge.loop or {}).get("counter", f"loop_{edge.frm}")
                 limit = (edge.loop or {}).get("max_iterations", 1)
                 passes = result.nodes_executed.count(edge.frm)
                 ctx.state[counter] = passes
                 if passes >= limit:
-                    guard_fired = True
-                    self._emit(result, "loop_guard", node=edge.frm,
-                               detail=f"лимит {counter} исчерпан, ребро не выполняется")
+                    if emit:
+                        self._emit(result, "loop_guard", node=edge.frm,
+                                   detail=f"лимит {counter} исчерпан, ребро не выполняется")
                     continue
-                self._emit(result, "loop_iteration", node=edge.frm,
-                           detail=f"{counter}={passes}")
-                # новая итерация: тело петли (включая потомков) исполняется заново
+                if emit:
+                    self._emit(result, "loop_iteration", node=edge.frm,
+                               detail=f"{counter}={passes}")
                 executed.clear()
-            self._emit(result, "edge_taken", node=edge.frm, detail=f"-> {edge.to}")
+            if emit:
+                self._emit(result, "edge_taken", node=edge.frm,
+                           detail=f"-> {edge.to}")
+            taken.append(edge)
+        return taken
+
+    # ── Цикл исполнения: общий для нового прогона и возобновления ──
+    def _loop(self, ctx: SlotContext, result: RunResult, executed: set[str],
+              queue: list[Edge], spent: int,
+              input_data: dict, memory: dict) -> RunResult:
+        budget = self.spec.budget_tokens or 10**9
+        # рёбра в очереди уже оценены при завершении источника (_take_edges):
+        # условие when и лимит петли вычислены, в очереди только исполненные
+        while queue:
+            edge = queue.pop(0)
             if edge.to == "END":
                 result.state = dict(ctx.state)
                 self._emit(result, "run_finished", detail="END")
-                self._snapshot(result, ctx, executed, queue, guard_fired,
+                self._snapshot(result, ctx, executed, queue,
                                input_data, memory)
                 return result
             node = self.spec.node(edge.to)
@@ -201,7 +227,7 @@ class GraphRunner:
                            detail=str(exc)[:160])
                 self._emit(result, "run_finished",
                            detail=f"сбой узла {node.id}; прогон возобновим по чекпоинту")
-                self._snapshot(result, ctx, executed, [edge] + queue, guard_fired,
+                self._snapshot(result, ctx, executed, [edge] + queue,
                                input_data, memory)
                 return result
 
@@ -214,23 +240,24 @@ class GraphRunner:
                 result.error = "TokenBudgetExceeded"
                 result.state = dict(ctx.state)
                 self._emit(result, "run_finished", detail="бюджет токенов исчерпан")
-                # исходящие рёбра узла ещё не в очереди — возвращаем их, чтобы
-                # возобновление продолжило с потомков, а не потеряло их
-                self._snapshot(result, ctx, executed,
-                               self.spec.outgoing(node.id) + queue, guard_fired,
+                # исходящие рёбра узла ещё не оценены — оцениваем «тихо»,
+                # без событий трассы, но с решениями для возобновления
+                pending = self._take_edges(node.id, ctx, result, executed,
+                                           emit=False)
+                self._snapshot(result, ctx, executed, pending + queue,
                                input_data, memory)
                 return result
 
-            # маршрутизация: все исходящие рёбра; when фильтруется при извлечении
-            queue.extend(self.spec.outgoing(node.id))
-            self._snapshot(result, ctx, executed, queue, guard_fired,
+            # маршрутизация: оценка исходящих рёбер при завершении узла (§7.2)
+            queue.extend(self._take_edges(node.id, ctx, result, executed))
+            self._snapshot(result, ctx, executed, queue,
                            input_data, memory)
 
         # очередь пуста, END не достигнут: все условные ветви легли ложными —
         # тупик; если среди них была исчерпанная петля — LoopLimitExceeded (§5.4)
         result.state = dict(ctx.state)
         result.status = "failed"
-        if guard_fired:
+        if any(ev.type == "loop_guard" for ev in result.events):
             result.error = "LoopLimitExceeded"
             self._emit(result, "run_finished",
                        detail="лимит петли исчерпан, обходной ветки нет")
@@ -238,12 +265,12 @@ class GraphRunner:
             result.error = "DeadEnd"
             self._emit(result, "run_finished",
                        detail="тупик: условные рёбра не дали маршрута к END")
-        self._snapshot(result, ctx, executed, queue, guard_fired,
+        self._snapshot(result, ctx, executed, queue,
                        input_data, memory)
         return result
 
     def _snapshot(self, result: RunResult, ctx: SlotContext, executed: set[str],
-                  queue: list[Edge], guard_fired: bool, input_data: dict,
+                  queue: list[Edge], input_data: dict,
                   memory: dict) -> None:
         """Сохранить чекпоинт прогона (§8.4), если хранилище подключено."""
         if self.checkpointer is None:
@@ -263,7 +290,7 @@ class GraphRunner:
             queue=[self._edge_pos[id(e)] for e in queue],
             events=[{"type": ev.type, "node": ev.node, "detail": ev.detail,
                      "data": ev.data} for ev in result.events],
-            guard_fired=guard_fired,
+            guard_fired=any(ev.type == "loop_guard" for ev in result.events),
         ))
 
     def _mock_memory(self) -> dict:

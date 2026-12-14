@@ -54,7 +54,7 @@
     { "from": "implement", "to": "collect_diff" },
     { "from": "collect_diff", "to": "review" },
     { "from": "review", "to": "commit", "when": "{{nodes.review.verdict}} == 'approve'" },
-    { "from": "review", "to": "implement", "loop": { "max_iterations": 2, "counter": "fix_rounds" } },
+    { "from": "review", "to": "implement", "when": "{{nodes.review.verdict}} == 'request_changes'", "loop": { "max_iterations": 2, "counter": "fix_rounds" } },
     { "from": "commit", "to": "END" }
   ]
 }
