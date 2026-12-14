@@ -1,5 +1,12 @@
-# Зависимости Python-движка (этапы 1–3 дорожной карты)
-# Этап 5 добавит: langchain-openai, aio-pika, mcp, fastapi
+# Зависимости Python-движка (этапы 1–5 дорожной карты)
 
+# Ядро: валидация DSL и LangGraph-компиляция
 jsonschema>=4.20
 langgraph>=1.0
+
+# Этап 5: API и очереди
+fastapi>=0.115            # REST + SSE (llmpipes.api)
+uvicorn>=0.32             # ASGI-сервер (python -m llmpipes.api)
+aio-pika>=10               # RabbitMQ: quorum-очередь задач + fanout событий
+httpx>=0.27                # HTTP-клиент TestClient/CLI
+

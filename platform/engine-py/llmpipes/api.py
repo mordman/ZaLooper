@@ -23,11 +23,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -112,6 +114,11 @@ def create_app(broker_url: str | None = None, workers: int = 4,
                   lifespan=lifespan)
     app.include_router(router)
     app.state.llmpipes = AppState(pool=pool)
+    # редактор (этап 6) ходит в API из браузера — с иного источника
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=os.environ.get("API_CORS_ORIGINS", "*").split(","),
+        allow_methods=["*"], allow_headers=["*"])
     return app
 
 
