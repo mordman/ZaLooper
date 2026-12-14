@@ -6,9 +6,10 @@
 .NET 10 с Microsoft.Extensions.AI), брокер RabbitMQ, MCP-интеграции, мок-провайдер
 EchoMock, память на pgvector и журнал изменений в Git.
 
-> Статус: этапы 1–4 дорожной карты — каркас, DSL с валидатором, ядро dry-run
-> с петлями и чекпоинтами, LangGraph-компиляция и C#-движок .NET 10
-> (64 pytest + 19 xUnit, контрактная эквивалентность движков).
+> Статус: этапы 1–5 дорожной карты — каркас, DSL с валидатором, ядро dry-run
+> с петлями и чекпоинтами, LangGraph-компиляция, C#-движок .NET 10 и слой
+> API/очередей (REST + SSE, RabbitMQ/in-process, пул воркеров, отмена,
+> бэкпрессура 429; 77 pytest + 19 xUnit).
 > План и проектная документация: `docs/plan/LLM_Pipeline_Plan_v1.1.md`
 > (авторитетный источник — DOCX/PDF в рабочем каталоге проекта).
 
@@ -27,11 +28,12 @@ platform/
 │   └── code-review.json       # листинг 2: MCP, память, журнал изменений
 ├── engine-py/            # Python-движок (LangChain + LangGraph)
 │   ├── llmpipes/         # ядро: валидатор, реестр, EchoMock, исполнитель,
-│   │                     #        чекпоинты, компиляция в LangGraph (§7.2)
+│   │                     #        чекпоинты, компиляция в LangGraph (§7.2),
+│   │                     #        брокер, пул воркеров и REST API (этап 5)
 │   └── tests/            # pytest: схема + ядро + чекпоинты + эквивалентность
 ├── engine-dotnet/        # C#-движок (.NET 10) — этап 4: домен, DSL, EchoMock,
 │   └──                   #        исполнитель с чекпоинтами + xUnit (§7.2)
-└── .github/workflows/    # CI: ruff + pytest + dotnet build/test
+└── .github/workflows/    # CI: ruff + pytest + smoke REST API + dotnet build/test
 ```
 
 ## DSL: краткая справка

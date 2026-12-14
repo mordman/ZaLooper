@@ -12,6 +12,7 @@ EchoMock реализует тот же контракт, что и боевой
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 
 
@@ -37,10 +38,14 @@ class EchoMock:
     fixtures: dict[str, str] = field(default_factory=dict)
     fail_on: set[str] = field(default_factory=set)  # id узлов, эмулирующих ошибку
     calls: list[str] = field(default_factory=list)  # журнал вызовов для тестов
+    delay_s: float = 0.0                # эмулируемая латентность (для тестов
+                                        # параллельности и отмены, §9)
 
     def complete(self, node_id: str, prompt: str, output_format: str = "text",
                  model: str = "echo") -> ModelReply:
         self.calls.append(node_id)
+        if self.delay_s:
+            time.sleep(self.delay_s)
         if node_id in self.fail_on:
             raise RuntimeError(f"EchoMock: эмулированный сбой узла {node_id}")
         if self.mode == "fixture" and node_id in self.fixtures:
@@ -55,7 +60,7 @@ class EchoMock:
         return ModelReply(
             text=text,
             usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-            latency_ms=0,
+            latency_ms=int(self.delay_s * 1000),
         )
 
 

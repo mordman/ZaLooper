@@ -25,6 +25,7 @@ import hashlib
 import json
 import re
 import uuid
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -84,6 +85,7 @@ class GraphRunner:
     spec: PipelineSpec
     registry: ModelRegistry | None = None
     checkpointer: Checkpointer | None = None
+    cancel_check: Callable[[], bool] | None = None   # кооперативная отмена (§9.2)
 
     def __post_init__(self):
         if self.registry is None:
@@ -214,6 +216,20 @@ class GraphRunner:
             # в петле executed.clear() разрешает телу исполниться заново
             if node.id in executed:
                 continue
+
+            # кооперативная отмена (§9.2): флаг поднят — прогон завершается
+            # статусом cancelled с возобновимым чекпоинтом (§8.4)
+            if self.cancel_check is not None and self.cancel_check():
+                result.status = "cancelled"
+                result.error = "Cancelled"
+                result.state = dict(ctx.state)
+                self._emit(result, "run_cancelled",
+                           detail=f"отмена запрошена перед узлом {node.id}")
+                self._emit(result, "run_finished",
+                           detail="прогон отменён; возобновим по чекпоинту")
+                self._snapshot(result, ctx, executed, [edge] + queue,
+                               input_data, memory)
+                return result
 
             # барьер сбоя: любое исключение узла должно оставить возобновимый
             # чекпоинт, а не уронить весь прогон (§8.4)

@@ -26,6 +26,36 @@ services:
       retries: 12
     logging: *default-logging
 
+  # ── Приложения (этап 5: API и пул воркеров) ──
+  api:
+    build:
+      context: ../engine-py
+    command: ["python", "-m", "llmpipes.api"]
+    environment:
+      RABBITMQ_URL: ${RABBITMQ_URL:-}     # пусто — in-process брокер
+      WORKERS: "4"
+      MAX_PENDING: "1000"
+      ENGINE: ${ENGINE:-core}             # core | langgraph
+      API_PORT: "8000"
+    ports: ["8000:8000"]
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    logging: *default-logging
+
+  worker:
+    build:
+      context: ../engine-py
+    command: ["python", "-m", "llmpipes.worker_main"]
+    environment:
+      RABBITMQ_URL: ${RABBITMQ_URL:-}
+      WORKERS: "8"
+      ENGINE: ${ENGINE:-core}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    logging: *default-logging
+
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--save", "60", "1", "--appendonly", "no"]

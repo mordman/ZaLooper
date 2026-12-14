@@ -1,3 +1,5 @@
 # Дев-зависимости Python-движка
 pytest>=8.0
+pytest-asyncio>=0.24
 ruff>=0.8
+httpx>=0.27        # TestClient FastAPI (API-тесты этапа 5)
