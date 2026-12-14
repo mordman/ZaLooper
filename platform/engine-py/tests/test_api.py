@@ -244,32 +244,31 @@ def test_api_run_unknown_pipeline_404(client):
     assert resp.status_code == 404
 
 
-async def test_api_429_backpressure(client):
-    """Переполненная очередь — 429 с Retry-After (§9.2)."""
+def test_api_429_backpressure(client):
+    """Переполненная очередь — 429 с Retry-After (§9.2).
+
+    Детерминированно: брокер-стаб отвечает TaskQueueFull, API обязан
+    перевести это в 429 + Retry-After. Само переполнение очереди
+    (max_pending) покрыто test_broker_backpressure_limit — здесь
+    проверяется HTTP-контракт бэкпрессуры.
+    """
     client.post("/v1/pipelines", json={"document": DOC_REVIEW})
     pool = client.app.state.llmpipes.pool
-    # воркеры быстро разбирают очередь: лимит 1 и мгновенное переполнение
-    pool.broker.max_pending = 1
+    original = pool.broker.publish_task
+
+    async def refuse(task: Task) -> None:
+        raise TaskQueueFull("очередь задач заполнена: 1")
+
+    pool.broker.publish_task = refuse
     try:
-        # медленный прогон занимает воркера: очередь гарантированно копится
-        first = client.post("/v1/runs", json={
+        resp = client.post("/v1/runs", json={
             "pipeline_id": "urn:pipeline:doc-review:1",
-            "input": INPUT, "fixtures": fixtures_ok(),
-            "fail_on": ["critique"]})
-        assert first.status_code == 202
-        deadline = time.monotonic() + 10
-        second = None
-        while time.monotonic() < deadline:
-            second = client.post("/v1/runs", json={
-                "pipeline_id": "urn:pipeline:doc-review:1",
-                "input": INPUT, "fixtures": fixtures_ok(),
-                "fail_on": ["critique"]})
-            if second.status_code == 429:
-                break
-        assert second.status_code == 429
-        assert second.headers["retry-after"] == "2"
+            "input": INPUT, "fixtures": fixtures_ok()})
+        assert resp.status_code == 429
+        assert resp.headers["retry-after"] == "2"
+        assert "переполнена" in resp.json()["detail"]
     finally:
-        pool.broker.max_pending = 1000
+        pool.broker.publish_task = original
 
 
 def test_api_run_lifecycle_and_events(client):
